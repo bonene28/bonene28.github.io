@@ -4,7 +4,7 @@
 ============================================================
 ALBERTO MARKETPLACE TOKEN (AMT)
 PI TESTNET BACKEND
-FULL SERVER VERSION 2.4.9
+FULL SERVER VERSION 2.5.0
 
 IMPORTANT:
 - TESTNET ONLY
@@ -18,7 +18,7 @@ IMPORTANT:
 - Marketplace payments use Pi Testnet Payments API
 - NO MAINNET VALUE IS CLAIMED
 
-VERSION 2.4.9:
+VERSION 2.5.0:
 - Preserved all existing Pioneer records
 - Preserved all existing AMT balances
 - Preserved all existing mining sessions
@@ -1243,7 +1243,7 @@ app.get("/", async (req, res) => {
       "TESTNET",
 
     version:
-      "2.4.9",
+      "2.5.0",
 
     features: [
       "Pi Login",
@@ -6113,16 +6113,83 @@ const PET_SKILLS = {
   Thunder: { name: "Thunder Shock", power: 19 }
 };
 
-/* image = exact filename on GitHub (bonene28.github.io) */
+/* image = exact filename on GitHub root (bonene28.github.io) */
 const PET_SHOP_DEFAULTS = [
+  // —— Common (Test-π / AMT friendly) ——
+  { slug: "aqua-pup", name: "Aqua Pup", element: "Water", rarity: "Common", price: 2, hp: 95, atk: 20, def: 16, spd: 18, image: "01_aqua_water_common_lv1.png" },
+  { slug: "bolt-fox", name: "Bolt Fox", element: "Thunder", rarity: "Common", price: 2, hp: 88, atk: 26, def: 12, spd: 22, image: "01_bolt_thunder_common_lv1.png" },
+  { slug: "breeze-bunny", name: "Breeze Bunny", element: "Wind", rarity: "Common", price: 2, hp: 85, atk: 18, def: 12, spd: 26, image: "01_breeze_wind_common_lv1.png" },
+  { slug: "flame-fox", name: "Flame Fox", element: "Fire", rarity: "Common", price: 2, hp: 90, atk: 27, def: 12, spd: 18, image: "01_flame_fire_common_lv1.png" },
+  { slug: "frosty-kit", name: "Frosty Kit", element: "Ice", rarity: "Common", price: 2, hp: 92, atk: 22, def: 14, spd: 18, image: "01_frosty_ice_common_lv1.png" },
+  { slug: "leafy-pup", name: "Leafy Pup", element: "Nature", rarity: "Common", price: 2, hp: 96, atk: 18, def: 18, spd: 14, image: "01_leafy_nature_common_lv1.png" },
+  { slug: "terra-pup", name: "Terra Pup", element: "Earth", rarity: "Common", price: 2, hp: 110, atk: 16, def: 24, spd: 12, image: "01_terra_earth_common_lv1.png" },
+  { slug: "blaze-cub", name: "Blaze Cub", element: "Fire", rarity: "Common", price: 2, hp: 92, atk: 26, def: 13, spd: 17, image: "02_blaze_fire_common_lv1.png" },
+  { slug: "boulder-pup", name: "Boulder Pup", element: "Earth", rarity: "Common", price: 2, hp: 112, atk: 17, def: 23, spd: 11, image: "02_boulder_earth_common_lv1.png" },
+  { slug: "glacier-cub", name: "Glacier Cub", element: "Ice", rarity: "Common", price: 2, hp: 100, atk: 21, def: 16, spd: 15, image: "02_glacier_ice_common_lv1.png" },
+  { slug: "marina-pup", name: "Marina Pup", element: "Water", rarity: "Common", price: 2, hp: 98, atk: 20, def: 17, spd: 16, image: "02_marina_water_common_lv1.png" },
+  { slug: "sprout-kit", name: "Sprout Kit", element: "Nature", rarity: "Common", price: 2, hp: 94, atk: 19, def: 17, spd: 15, image: "02_sprout_nature_common_lv1.png" },
+  { slug: "storm-cub", name: "Storm Cub", element: "Thunder", rarity: "Common", price: 2, hp: 90, atk: 27, def: 12, spd: 20, image: "02_storm_thunder_common_lv1.png" },
+  { slug: "zephyr-kit", name: "Zephyr Kit", element: "Wind", rarity: "Common", price: 2, hp: 86, atk: 19, def: 12, spd: 27, image: "02_zephyr_wind_common_lv1.png" },
   { slug: "ember-pup", name: "Ember Pup", element: "Fire", rarity: "Common", price: 2, hp: 90, atk: 28, def: 12, spd: 18, image: "03_ember_fire_common_lv1.png" },
-  { slug: "tide-cub", name: "Tide Cub", element: "Water", rarity: "Common", price: 2, hp: 100, atk: 22, def: 16, spd: 16, image: "05_tide_water_common_lv1.png" },
-  { slug: "moss-kit", name: "Moss Kit", element: "Nature", rarity: "Common", price: 2, hp: 95, atk: 20, def: 18, spd: 14, image: "06_moss_nature_common_lv1.png" },
-  { slug: "pebble-pup", name: "Pebble Pup", element: "Earth", rarity: "Common", price: 2, hp: 110, atk: 18, def: 22, spd: 12, image: "01_terra_earth_common_lv1.png" },
-  { slug: "frost-kit", name: "Frost Kit", element: "Ice", rarity: "Rare", price: 5, hp: 100, atk: 26, def: 14, spd: 20, image: "01_frosty_ice_common_lv1.png" },
-  { slug: "gale-fox", name: "Gale Fox", element: "Wind", rarity: "Rare", price: 5, hp: 85, atk: 24, def: 12, spd: 28, image: "04_gale_wind_common_lv1.png" },
-  { slug: "spark-lynx", name: "Spark Lynx", element: "Thunder", rarity: "Rare", price: 5, hp: 90, atk: 30, def: 12, spd: 22, image: "01_bolt_thunder_common_lv1.png" },
-  { slug: "inferno-wolf", name: "Inferno Wolf", element: "Fire", rarity: "Epic", price: 15, hp: 120, atk: 38, def: 18, spd: 24, image: "04_inferno_fire_common_lv1.png" }
+  { slug: "clayto-pup", name: "Clayto Pup", element: "Earth", rarity: "Common", price: 2, hp: 108, atk: 18, def: 22, spd: 12, image: "03_clayto_earth_common_lv1.png" },
+  { slug: "bloom-kit", name: "Bloom Kit", element: "Nature", rarity: "Common", price: 2, hp: 95, atk: 20, def: 18, spd: 14, image: "03_bloom_nature_common_lv1.png" },
+  { slug: "splash-cub", name: "Splash Cub", element: "Water", rarity: "Common", price: 2, hp: 97, atk: 21, def: 16, spd: 17, image: "03_splash_water_common_lv1.png" },
+  { slug: "snowball-kit", name: "Snowball Kit", element: "Ice", rarity: "Common", price: 2, hp: 94, atk: 20, def: 15, spd: 18, image: "03_snowball_ice_common_lv1.png" },
+  { slug: "zap-cub", name: "Zap Cub", element: "Thunder", rarity: "Common", price: 2, hp: 88, atk: 28, def: 11, spd: 22, image: "03_zap_thunder_common_lv1.png" },
+  { slug: "skylar-kit", name: "Skylar Kit", element: "Wind", rarity: "Common", price: 2, hp: 87, atk: 20, def: 12, spd: 26, image: "03_skylar_wind_common_lv1.png" },
+  // —— Rare ——
+  { slug: "inferno-wolf", name: "Inferno Wolf", element: "Fire", rarity: "Rare", price: 5, hp: 115, atk: 34, def: 16, spd: 20, image: "04_inferno_fire_common_lv1.png" },
+  { slug: "stonepaw", name: "Stonepaw", element: "Earth", rarity: "Rare", price: 5, hp: 125, atk: 22, def: 28, spd: 12, image: "04_stonepaw_earth_common_lv1.png" },
+  { slug: "forest-wolf", name: "Forest Wolf", element: "Nature", rarity: "Rare", price: 5, hp: 110, atk: 26, def: 20, spd: 16, image: "04_forest_nature_common_lv1.png" },
+  { slug: "bubble-pup", name: "Bubble Pup", element: "Water", rarity: "Rare", price: 5, hp: 112, atk: 24, def: 18, spd: 18, image: "04_bubble_water_common_lv1.png" },
+  { slug: "blizzard-fox", name: "Blizzard Fox", element: "Ice", rarity: "Rare", price: 5, hp: 108, atk: 28, def: 16, spd: 20, image: "04_blizzard_ice_common_lv1.png" },
+  { slug: "razor-lynx", name: "Razor Lynx", element: "Thunder", rarity: "Rare", price: 5, hp: 100, atk: 32, def: 14, spd: 24, image: "04_razor_thunder_common_lv1.png" },
+  { slug: "gale-fox", name: "Gale Fox", element: "Wind", rarity: "Rare", price: 5, hp: 98, atk: 26, def: 14, spd: 30, image: "04_gale_wind_common_lv1.png" },
+  { slug: "phoenix-chick", name: "Phoenix Chick", element: "Fire", rarity: "Rare", price: 6, hp: 118, atk: 36, def: 15, spd: 22, image: "05_phoenix_fire_common_lv1.png" },
+  { slug: "tide-cub", name: "Tide Cub", element: "Water", rarity: "Rare", price: 5, hp: 114, atk: 25, def: 18, spd: 17, image: "05_tide_water_common_lv1.png" },
+  { slug: "verdant-kit", name: "Verdant Kit", element: "Nature", rarity: "Rare", price: 5, hp: 112, atk: 24, def: 20, spd: 15, image: "05_verdant_nature_common_lv1.png" },
+  { slug: "granite-bear", name: "Granite Bear", element: "Earth", rarity: "Rare", price: 6, hp: 130, atk: 24, def: 30, spd: 10, image: "05_granite_earth_common_lv1.png" },
+  { slug: "iceberg-bear", name: "Iceberg Bear", element: "Ice", rarity: "Rare", price: 6, hp: 122, atk: 26, def: 22, spd: 12, image: "05_iceberg_ice_common_lv1.png" },
+  { slug: "thunderpaw", name: "Thunderpaw", element: "Thunder", rarity: "Rare", price: 6, hp: 108, atk: 34, def: 15, spd: 22, image: "05_thunderpaw_thunder_common_lv1.png" },
+  { slug: "cloud-hare", name: "Cloud Hare", element: "Wind", rarity: "Rare", price: 5, hp: 100, atk: 24, def: 14, spd: 32, image: "05_cloud_wind_common_lv1.png" },
+  // —— Epic ——
+  { slug: "cinder-fox", name: "Cinder Fox", element: "Fire", rarity: "Epic", price: 12, hp: 130, atk: 40, def: 18, spd: 24, image: "06_cinder_fire_common_lv1.png" },
+  { slug: "coral-cat", name: "Coral Cat", element: "Water", rarity: "Epic", price: 12, hp: 128, atk: 32, def: 22, spd: 20, image: "06_coral_water_common_lv1.png" },
+  { slug: "moss-kit", name: "Moss Kit", element: "Nature", rarity: "Epic", price: 12, hp: 126, atk: 30, def: 24, spd: 16, image: "06_moss_nature_common_lv1.png" },
+  { slug: "muddo-pup", name: "Muddo Pup", element: "Earth", rarity: "Epic", price: 12, hp: 140, atk: 28, def: 32, spd: 12, image: "06_muddo_earth_common_lv1.png" },
+  { slug: "chill-fox", name: "Chill Fox", element: "Ice", rarity: "Epic", price: 12, hp: 124, atk: 34, def: 20, spd: 22, image: "06_chill_ice_common_lv1.png" },
+  { slug: "volt-lynx", name: "Volt Lynx", element: "Thunder", rarity: "Epic", price: 12, hp: 120, atk: 42, def: 16, spd: 26, image: "06_volt_thunder_common_lv1.png" },
+  { slug: "aero-hawk", name: "Aero Hawk", element: "Wind", rarity: "Epic", price: 12, hp: 118, atk: 34, def: 16, spd: 34, image: "06_aero_wind_common_lv1.png" },
+  { slug: "spark-drake", name: "Spark Drake", element: "Fire", rarity: "Epic", price: 15, hp: 135, atk: 42, def: 18, spd: 22, image: "07_spark_fire_common_lv1.png" },
+  { slug: "nereid", name: "Nereid", element: "Water", rarity: "Epic", price: 15, hp: 132, atk: 34, def: 22, spd: 20, image: "07_nereid_water_common_lv1.png" },
+  { slug: "willow", name: "Willow", element: "Nature", rarity: "Epic", price: 15, hp: 130, atk: 32, def: 26, spd: 16, image: "07_willow_nature_common_lv1.png" },
+  { slug: "stonix", name: "Stonix", element: "Earth", rarity: "Epic", price: 15, hp: 145, atk: 30, def: 34, spd: 12, image: "07_stonix_earth_common_lv1.png" },
+  { slug: "crystal-ice", name: "Crystal Ice", element: "Ice", rarity: "Epic", price: 15, hp: 128, atk: 36, def: 22, spd: 20, image: "07_crystal_ice_common_lv1.png" },
+  { slug: "flash-thunder", name: "Flash Thunder", element: "Thunder", rarity: "Epic", price: 15, hp: 122, atk: 44, def: 16, spd: 28, image: "07_flash_thunder_common_lv1.png" },
+  { slug: "whisper-wind", name: "Whisper Wind", element: "Wind", rarity: "Epic", price: 15, hp: 120, atk: 34, def: 16, spd: 36, image: "07_whisper_wind_common_lv1.png" },
+  // —— Legendary ——
+  { slug: "magma-bear", name: "Magma Bear", element: "Fire", rarity: "Legendary", price: 40, hp: 160, atk: 50, def: 28, spd: 18, image: "08_magma_fire_common_lv1.png" },
+  { slug: "oceanix", name: "Oceanix", element: "Water", rarity: "Legendary", price: 40, hp: 155, atk: 42, def: 30, spd: 20, image: "08_oceanix_water_common_lv1.png" },
+  { slug: "vine-serpent", name: "Vine Serpent", element: "Nature", rarity: "Legendary", price: 40, hp: 150, atk: 40, def: 32, spd: 18, image: "08_vine_nature_common_lv1.png" },
+  { slug: "earthen-golem", name: "Earthen Golem", element: "Earth", rarity: "Legendary", price: 40, hp: 175, atk: 38, def: 40, spd: 10, image: "08_earthen_earth_common_lv1.png" },
+  { slug: "polar-king", name: "Polar King", element: "Ice", rarity: "Legendary", price: 40, hp: 158, atk: 44, def: 28, spd: 16, image: "08_polar_ice_common_lv1.png" },
+  { slug: "surge-titan", name: "Surge Titan", element: "Thunder", rarity: "Legendary", price: 40, hp: 148, atk: 52, def: 24, spd: 26, image: "08_surge_thunder_common_lv1.png" },
+  { slug: "tornado-drake", name: "Tornado Drake", element: "Wind", rarity: "Legendary", price: 40, hp: 145, atk: 46, def: 22, spd: 38, image: "08_tornado_wind_common_lv1.png" },
+  { slug: "lava-drake", name: "Lava Drake", element: "Fire", rarity: "Legendary", price: 45, hp: 165, atk: 54, def: 26, spd: 20, image: "09_lava_fire_common_lv1.png" },
+  { slug: "wave-leviathan", name: "Wave Leviathan", element: "Water", rarity: "Legendary", price: 45, hp: 162, atk: 44, def: 30, spd: 18, image: "09_wave_water_common_lv1.png" },
+  { slug: "thorn-hydra", name: "Thorn Hydra", element: "Nature", rarity: "Legendary", price: 45, hp: 158, atk: 42, def: 34, spd: 16, image: "09_thorn_nature_common_lv1.png" },
+  { slug: "golem-titan", name: "Golem Titan", element: "Earth", rarity: "Legendary", price: 45, hp: 180, atk: 40, def: 42, spd: 10, image: "09_golem_earth_common_lv1.png" },
+  { slug: "frostbite", name: "Frostbite", element: "Ice", rarity: "Legendary", price: 45, hp: 155, atk: 48, def: 26, spd: 20, image: "09_frostbite_ice_common_lv1.png" },
+  { slug: "flux-storm", name: "Flux Storm", element: "Thunder", rarity: "Legendary", price: 45, hp: 150, atk: 56, def: 22, spd: 28, image: "09_flux_thunder_common_lv1.png" },
+  { slug: "cyclone", name: "Cyclone", element: "Wind", rarity: "Legendary", price: 45, hp: 148, atk: 48, def: 22, spd: 40, image: "09_cyclone_wind_common_lv1.png" },
+  // —— Mythic ——
+  { slug: "ash-phoenix", name: "Ash Phoenix", element: "Fire", rarity: "Mythic", price: 100, hp: 200, atk: 65, def: 30, spd: 28, image: "10_ash_fire_common_lv1.png" },
+  { slug: "ripple-god", name: "Ripple God", element: "Water", rarity: "Mythic", price: 100, hp: 195, atk: 55, def: 35, spd: 24, image: "10_ripple_water_common_lv1.png" },
+  { slug: "flora-mother", name: "Flora Mother", element: "Nature", rarity: "Mythic", price: 100, hp: 190, atk: 52, def: 38, spd: 20, image: "10_flora_nature_common_lv1.png" },
+  { slug: "pebble-titan", name: "Pebble Titan", element: "Earth", rarity: "Mythic", price: 100, hp: 220, atk: 50, def: 48, spd: 12, image: "10_pebble_earth_common_lv1.png" },
+  { slug: "shard-god", name: "Shard God", element: "Ice", rarity: "Mythic", price: 100, hp: 190, atk: 58, def: 32, spd: 24, image: "10_shard_ice_common_lv1.png" },
+  { slug: "tempest-zeus", name: "Tempest Zeus", element: "Thunder", rarity: "Mythic", price: 100, hp: 185, atk: 68, def: 28, spd: 32, image: "10_tempest_thunder_common_lv1.png" },
+  { slug: "nimbus-king", name: "Nimbus King", element: "Wind", rarity: "Mythic", price: 100, hp: 180, atk: 58, def: 26, spd: 45, image: "10_nimbus_wind_common_lv1.png" }
 ];
 
 const FOOD_SHOP = {
@@ -6252,6 +6319,7 @@ app.get("/api/pets", requireAuth, async (req, res) => {
       pets: r.rows.map((c) => ({
         id: Number(c.id),
         slug: c.slug,
+        pet_id: c.slug,
         name: c.name,
         element: c.element,
         rarity: c.rarity,
@@ -6264,6 +6332,7 @@ app.get("/api/pets", requireAuth, async (req, res) => {
         priceAmt: Number(c.price_amt),
         pricePi: petPriceInTestPi(c.rarity),
         image: c.image || "",
+        imageUrl: c.image || "",
         skill: { name: c.skill_name, power: c.skill_power }
       }))
     });
@@ -8029,7 +8098,7 @@ async function startServer() {
         );
 
         console.log(
-          "Version: 2.4.9"
+          "Version: 2.5.0"
         );
 
         console.log(
