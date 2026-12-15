@@ -4,7 +4,7 @@
 ============================================================
 ALBERTO MARKETPLACE TOKEN (AMT)
 PI TESTNET BACKEND
-FULL SERVER VERSION 2.5.1
+FULL SERVER VERSION 2.5.2
 
 IMPORTANT:
 - TESTNET ONLY
@@ -8228,6 +8228,1517 @@ app.get("/api/admin/subscribers", async (req, res) => {
   }
 });
 
+
+/* =========================================================
+   WAR OUTPOST + ALLIANCE (ported from Mainnet)
+========================================================= */
+async function ensureWarTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS war_outposts (
+      id BIGSERIAL PRIMARY KEY,
+      member_id BIGINT NOT NULL UNIQUE REFERENCES members(id) ON DELETE CASCADE,
+      hp INT NOT NULL DEFAULT 100,
+      max_hp INT NOT NULL DEFAULT 100,
+      defense INT NOT NULL DEFAULT 10,
+      trophy INT NOT NULL DEFAULT 0,
+      level INT NOT NULL DEFAULT 1,
+      last_raid_at TIMESTAMPTZ,
+      last_defend_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS war_attacks (
+      id BIGSERIAL PRIMARY KEY,
+      attacker_id BIGINT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      defender_id BIGINT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      damage INT NOT NULL DEFAULT 0,
+      loot_amt NUMERIC(18,8) NOT NULL DEFAULT 0,
+      result TEXT NOT NULL,
+      attacker_trophy_delta INT NOT NULL DEFAULT 0,
+      defender_trophy_delta INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_war_attacks_attacker ON war_attacks(attacker_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_war_attacks_defender ON war_attacks(defender_id, created_at DESC);
+  `);
+  // Phase 2 columns
+  await pool.query(`
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS gold INT NOT NULL DEFAULT 200;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS elixir INT NOT NULL DEFAULT 150;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS warriors INT NOT NULL DEFAULT 3;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS archers INT NOT NULL DEFAULT 2;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS tanks INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS last_collect_at TIMESTAMPTZ;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS hero_level INT NOT NULL DEFAULT 1;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS hero_xp INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS hero_skill TEXT NOT NULL DEFAULT 'snipe';
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS win_streak INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_watch INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_barracks INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_vault INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_wall INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_tower INT NOT NULL DEFAULT 0;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS shield_until TIMESTAMPTZ;
+    ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS shield_used_day DATE;
+  `);
+}
+
+const WAR_HERO_SKILLS = {
+  snipe:  { id: "snipe",  name: "Snipe",  desc: "Bonus damage vs outpost HP", icon: "🎯" },
+  volley: { id: "volley", name: "Volley", desc: "Bonus Gold + Elixir on win", icon: "🏹" },
+  mark:   { id: "mark",   name: "Mark",   desc: "Ignore part of enemy defense", icon: "💥" }
+};
+
+function warHeroXpNeeded(level) {
+  return 40 + Number(level) * 25;
+}
+
+
+function warArmyPower(o) {
+  const w = Number(o.warriors) || 0;
+  const a = Number(o.archers) || 0;
+  const t = Number(o.tanks) || 0;
+  const hl = Number(o.hero_level) || 1;
+  const barracks = Number(o.fort_barracks) || 0;
+  // Troops + Archer Hero + barracks fort
+  return w * 4 + a * 5 + t * 6 + hl * 12 + Number(o.level) * 3 + Math.floor(Number(o.defense) / 4) + barracks * 5;
+}
+
+function warOutpostPublic(o) {
+  const hl = Number(o.hero_level) || 1;
+  const hx = Number(o.hero_xp) || 0;
+  const skillId = String(o.hero_skill || "snipe");
+  const skill = WAR_HERO_SKILLS[skillId] || WAR_HERO_SKILLS.snipe;
+  return {
+    hp: o.hp,
+    maxHp: o.max_hp,
+    defense: o.defense,
+    trophy: o.trophy,
+    level: o.level,
+    gold: o.gold != null ? o.gold : 0,
+    elixir: o.elixir != null ? o.elixir : 0,
+    warriors: o.warriors != null ? o.warriors : 0,
+    archers: o.archers != null ? o.archers : 0,
+    tanks: o.tanks != null ? o.tanks : 0,
+    armyPower: warArmyPower(o),
+    hero: {
+      name: "Archer Hero",
+      level: hl,
+      xp: hx,
+      xpNext: warHeroXpNeeded(hl),
+      skillId: skill.id,
+      skillName: skill.name,
+      skillDesc: skill.desc,
+      skillIcon: skill.icon,
+      skills: Object.values(WAR_HERO_SKILLS)
+    },
+    winStreak: Number(o.win_streak) || 0,
+    fort: {
+      watch: Number(o.fort_watch) || 0,
+      barracks: Number(o.fort_barracks) || 0,
+      vault: Number(o.fort_vault) || 0,
+      wall: Number(o.fort_wall) || 0,
+      tower: Number(o.fort_tower) || 0
+    },
+    shieldActive: warIsShielded(o),
+    shieldSeconds: warShieldSeconds(o)
+  };
+}
+
+
+async function getOrCreateOutpost(memberId, client) {
+  const db = client || pool;
+  let r = await db.query(`SELECT * FROM war_outposts WHERE member_id = $1`, [memberId]);
+  if (r.rows.length) return r.rows[0];
+  r = await db.query(
+    `INSERT INTO war_outposts (member_id) VALUES ($1)
+     ON CONFLICT (member_id) DO UPDATE SET updated_at = NOW()
+     RETURNING *`,
+    [memberId]
+  );
+  return r.rows[0];
+}
+
+
+/** One-time: refund WAR_UPGRADE/WAR_REPAIR spend, reset outpost combat stats, cap future at Lv100 */
+async function warSoftResetAndRefundOnce() {
+  try {
+    await ensureWarTables();
+    // Already ran?
+    const flag = await pool.query(
+      `SELECT 1 FROM amt_ledger WHERE reference = 'WAR-SOFT-RESET-V1' LIMIT 1`
+    );
+    if (flag.rows.length) return;
+
+    const spends = await pool.query(
+      `SELECT member_id, COALESCE(SUM(ABS(amount)),0)::float AS spent
+       FROM amt_ledger
+       WHERE type IN ('WAR_UPGRADE', 'WAR_REPAIR')
+       GROUP BY member_id
+       HAVING COALESCE(SUM(ABS(amount)),0) > 0`
+    );
+
+    let client;
+
+    try {
+
+      client = await pool.connect();
+      await client.query("BEGIN");
+      // Marker so we never double-refund
+      await client.query(
+        `INSERT INTO amt_ledger (member_id, amount, type, reference)
+         SELECT id, 0, 'SYSTEM', 'WAR-SOFT-RESET-V1' FROM members ORDER BY id ASC LIMIT 1
+         ON CONFLICT DO NOTHING`
+      );
+      // If unique on reference fails for amount 0, try another approach
+      for (const row of spends.rows) {
+        const mid = row.member_id;
+        const spent = Math.round(Number(row.spent) * 1e8) / 1e8;
+        if (spent <= 0) continue;
+        const ref = "WAR-REFUND-" + mid + "-V1";
+        const exists = await client.query(
+          `SELECT id FROM amt_ledger WHERE reference = $1 LIMIT 1`,
+          [ref]
+        );
+        if (exists.rows.length) continue;
+        await client.query(
+          `INSERT INTO amt_ledger (member_id, amount, type, reference)
+           VALUES ($1, $2, 'WAR_REFUND', $3)`,
+          [mid, spent, ref]
+        );
+        // Back to zero combat stats (keep trophy / army / hero / resources)
+        await client.query(
+          `UPDATE war_outposts SET
+             level = 1,
+             hp = $1,
+             max_hp = $1,
+             defense = $2,
+             updated_at = NOW()
+           WHERE member_id = $3`,
+          [WAR_BASE_HP, WAR_BASE_DEF, mid]
+        );
+      }
+      // Clamp anyone with no spend record but crazy stats
+      await client.query(
+        `UPDATE war_outposts SET
+           level = LEAST(level, $1),
+           defense = CASE WHEN level > $1 OR defense > 500 THEN $2 ELSE defense END,
+           max_hp = CASE WHEN level > $1 OR max_hp > 3000 THEN $3 ELSE max_hp END,
+           hp = LEAST(hp, CASE WHEN level > $1 OR max_hp > 3000 THEN $3 ELSE max_hp END),
+           updated_at = NOW()
+         WHERE level > $1 OR defense > 500 OR max_hp > 3000`,
+        [WAR_MAX_LEVEL, WAR_BASE_DEF, WAR_BASE_HP]
+      );
+      // Ensure marker exists even if no spends
+      await client.query(
+        `INSERT INTO amt_ledger (member_id, amount, type, reference)
+         SELECT m.id, 0, 'SYSTEM', 'WAR-SOFT-RESET-V1'
+         FROM members m
+         WHERE NOT EXISTS (SELECT 1 FROM amt_ledger l WHERE l.reference = 'WAR-SOFT-RESET-V1')
+         ORDER BY m.id ASC
+         LIMIT 1`
+      );
+      await client.query("COMMIT");
+      console.log("WAR soft reset + refunds applied:", spends.rows.length, "miners");
+    } catch (e) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+      console.error("WAR soft reset failed:", e.message || e);
+    } finally {
+      if (client) try { client.release(); } catch (_r) {}
+    }
+  } catch (e) {
+    console.error("WAR soft reset outer:", e.message || e);
+  }
+}
+
+const WAR_UPGRADE_COST = 0.5; // soft economy pre-value; raise later on Mainnet value
+const WAR_MAX_LEVEL = 999999; // no soft cap until token has value
+const WAR_BASE_HP = 100;
+const WAR_BASE_DEF = 10;
+
+const WAR_RAID_COOLDOWN_MS = 3 * 60 * 1000; // 3 min between raids
+const WAR_RAIDS_PER_DAY = 12; // max raids per UTC day
+const WAR_SHIELD_MS = 12 * 60 * 60 * 1000; // manual shield duration 12h
+const WAR_SHIELD_PER_DAY = 1; // how many times can activate per UTC day
+
+function warPowerScore(o) {
+  return Number(o.defense || 0) + Number(o.level || 1) * 10 + Number(o.hero_level || 1) * 3;
+}
+function warIsShielded(o) {
+  if (!o || !o.shield_until) return false;
+  return new Date(o.shield_until).getTime() > Date.now();
+}
+function warShieldSeconds(o) {
+  if (!warIsShielded(o)) return 0;
+  return Math.ceil((new Date(o.shield_until).getTime() - Date.now()) / 1000);
+}
+function warBracketTier(o) {
+  const p = warPowerScore(o);
+  // Clear high vs low bands
+  if (p < 80) return 0;       // starter
+  if (p < 200) return 1;      // low
+  if (p < 450) return 2;      // mid
+  if (p < 900) return 3;      // high
+  if (p < 2000) return 4;     // elite
+  return 5;                   // legend
+}
+function warInBracket(a, b, relaxed) {
+  const ta = warBracketTier(a);
+  const tb = warBracketTier(b);
+  if (!relaxed) return ta === tb;
+  return Math.abs(ta - tb) <= 1; // adjacent tier only when pool is thin
+}
+
+
+
+app.get("/api/war/status", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    await pool.query(`ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_wall INT NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_tower INT NOT NULL DEFAULT 0`);
+    // Soft reset disabled — community prefers brackets only
+    const outpost = await getOrCreateOutpost(req.member.id);
+    const log = await pool.query(
+      `SELECT a.*, 
+              atk.username AS attacker_username,
+              def.username AS defender_username
+       FROM war_attacks a
+       LEFT JOIN members atk ON atk.id = a.attacker_id
+       LEFT JOIN members def ON def.id = a.defender_id
+       WHERE a.attacker_id = $1 OR a.defender_id = $1
+       ORDER BY a.created_at DESC
+       LIMIT 20`,
+      [req.member.id]
+    );
+    let nextRaidIn = 0;
+    if (outpost.last_raid_at) {
+      const left = WAR_RAID_COOLDOWN_MS - (Date.now() - new Date(outpost.last_raid_at).getTime());
+      if (left > 0) nextRaidIn = Math.ceil(left / 1000);
+    }
+    let shieldSeconds = warShieldSeconds(outpost);
+    const dayStart = new Date();
+    dayStart.setUTCHours(0, 0, 0, 0);
+    let raidsToday = 0;
+    try {
+      const rc = await pool.query(
+        `SELECT COUNT(*)::int AS c FROM war_attacks
+         WHERE attacker_id = $1 AND created_at >= $2`,
+        [req.member.id, dayStart.toISOString()]
+      );
+      raidsToday = rc.rows[0]?.c || 0;
+    } catch (_) {}
+    const raidsLeft = Math.max(0, WAR_RAIDS_PER_DAY - raidsToday);
+    // Trophy rank title
+    const trop = Number(outpost.trophy) || 0;
+    let rankTitle = "Recruit";
+    if (trop >= 500) rankTitle = "Warlord";
+    else if (trop >= 300) rankTitle = "Commander";
+    else if (trop >= 150) rankTitle = "Captain";
+    else if (trop >= 80) rankTitle = "Knight";
+    else if (trop >= 30) rankTitle = "Scout";
+
+    // Top trophy board
+    let board = [];
+    try {
+      const br = await pool.query(
+        `SELECT o.trophy, o.level, o.defense, m.username
+         FROM war_outposts o
+         JOIN members m ON m.id = o.member_id
+         ORDER BY o.trophy DESC, o.level DESC
+         LIMIT 10`
+      );
+      board = br.rows.map((r, i) => ({
+        rank: i + 1,
+        username: r.username || "miner",
+        trophy: r.trophy,
+        level: r.level,
+        defense: r.defense
+      }));
+    } catch (_) {}
+
+    const myRankRow = await pool.query(
+      `SELECT COUNT(*)::int AS higher FROM war_outposts WHERE trophy > $1`,
+      [outpost.trophy]
+    );
+    const myRank = (myRankRow.rows[0]?.higher || 0) + 1;
+
+    res.json({
+      ok: true,
+      outpost: {
+        ...warOutpostPublic(outpost),
+        rankTitle: rankTitle,
+        myRank: myRank
+      },
+      upgradeCost: WAR_UPGRADE_COST,
+      nextRaidIn,
+      shieldSeconds,
+      shieldHours: 12,
+      raidsToday: raidsToday,
+      raidsLeft: raidsLeft,
+      raidsPerDay: WAR_RAIDS_PER_DAY,
+      board: board,
+      log: log.rows.map((row) => ({
+        id: row.id,
+        result: row.result,
+        damage: row.damage,
+        lootAmt: Number(row.loot_amt),
+        isAttacker: Number(row.attacker_id) === Number(req.member.id),
+        otherUsername: Number(row.attacker_id) === Number(req.member.id)
+          ? row.defender_username
+          : row.attacker_username,
+        trophyDelta: Number(row.attacker_id) === Number(req.member.id)
+          ? row.attacker_trophy_delta
+          : row.defender_trophy_delta,
+        createdAt: row.created_at
+      }))
+    });
+  } catch (e) {
+    console.error("WAR STATUS:", e);
+    res.status(500).json({ ok: false, error: e.message || "war status failed" });
+  }
+});
+
+app.post("/api/war/upgrade", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureWarTables();
+    await client.query("BEGIN");
+    await client.query(`SELECT id FROM members WHERE id = $1 FOR UPDATE`, [req.member.id]);
+    const outpost = await getOrCreateOutpost(req.member.id, client);
+    const cost = WAR_UPGRADE_COST;
+    const bal = await getBalance(req.member.id, client);
+    if (bal < cost) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Need " + cost + " AMT to upgrade (have " + bal + ")." });
+    }
+    await client.query(
+      `INSERT INTO amt_ledger (member_id, amount, type, reference)
+       VALUES ($1, $2, 'WAR_UPGRADE', $3)`,
+      [req.member.id, -cost, makeReference("AMT-WARUP")]
+    );
+    const newDef = Number(outpost.defense) + 5;
+    const newMax = Number(outpost.max_hp) + 20;
+    const newHp = Math.min(newMax, Number(outpost.hp) + 20);
+    const newLevel = Number(outpost.level) + 1;
+    const upd = await client.query(
+      `UPDATE war_outposts
+       SET defense = $1, max_hp = $2, hp = $3, level = $4, updated_at = NOW()
+       WHERE member_id = $5 RETURNING *`,
+      [newDef, newMax, newHp, newLevel, req.member.id]
+    );
+    await client.query("COMMIT");
+    const balance = await getBalance(req.member.id);
+    res.json({
+      ok: true,
+      cost,
+      balance,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Outpost upgraded! Def +5 · HP +20"
+    });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("WAR UPGRADE:", e);
+    res.status(500).json({ ok: false, error: e.message || "upgrade failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+app.get("/api/war/targets", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const me = await getOrCreateOutpost(req.member.id);
+    // Include SHIELDED bases — visible but not raidable
+    const rows = await pool.query(
+      `SELECT o.member_id, o.hp, o.max_hp, o.defense, o.trophy, o.level,
+              COALESCE(o.hero_level,1) AS hero_level, o.last_defend_at, m.username
+       FROM war_outposts o
+       JOIN members m ON m.id = o.member_id
+       WHERE o.member_id <> $1 AND o.hp > 0
+       ORDER BY ABS( (o.defense + o.level * 10 + COALESCE(o.hero_level,1)*3) - $2 ) ASC
+       LIMIT 50`,
+      [req.member.id, warPowerScore(me)]
+    );
+
+    // Same tier first, then adjacent tier if few
+    let list = rows.rows.filter((r) => warInBracket(me, r, false));
+    if (list.length < 5) {
+      const adj = rows.rows.filter((r) => warInBracket(me, r, true));
+      const seen = new Set(list.map((x) => x.member_id));
+      for (const r of adj) {
+        if (!seen.has(r.member_id)) { list.push(r); seen.add(r.member_id); }
+      }
+    }
+    list = list.slice(0, 10);
+
+    // Low tier: show brand-new outposts as optional targets
+    if (list.length < 3 && warBracketTier(me) <= 1) {
+      const extra = await pool.query(
+        `SELECT m.id AS member_id, m.username,
+                100 AS hp, 100 AS max_hp, 10 AS defense, 0 AS trophy, 1 AS level, 1 AS hero_level,
+                NULL::timestamptz AS last_defend_at
+         FROM members m
+         WHERE m.id <> $1
+           AND NOT EXISTS (SELECT 1 FROM war_outposts w WHERE w.member_id = m.id)
+         ORDER BY RANDOM()
+         LIMIT $2`,
+        [req.member.id, Math.max(1, 5 - list.length)]
+      );
+      list = list.concat(extra.rows);
+    }
+
+    res.json({
+      ok: true,
+      myPower: warPowerScore(me),
+      myTier: warBracketTier(me),
+      bracket: "tier-level-defense",
+      targets: list.map((r) => ({
+          memberId: r.member_id,
+          username: r.username || ("miner#" + r.member_id),
+          hp: r.hp,
+          maxHp: r.max_hp,
+          defense: r.defense,
+          trophy: r.trophy,
+          level: r.level,
+          power: warPowerScore(r),
+          tier: warBracketTier(r),
+          shieldSeconds: warShieldSeconds(r)
+        }))
+    });
+  } catch (e) {
+    console.error("WAR TARGETS:", e);
+    res.status(500).json({ ok: false, error: e.message || "targets failed" });
+  }
+});
+
+app.post("/api/war/raid", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureWarTables();
+    const targetId = Number(req.body?.targetId);
+    if (!targetId || targetId === Number(req.member.id)) {
+      return res.status(400).json({ ok: false, error: "Pick a valid target." });
+    }
+    await client.query("BEGIN");
+    await client.query(`SELECT id FROM members WHERE id = $1 FOR UPDATE`, [req.member.id]);
+
+    const myO = await getOrCreateOutpost(req.member.id, client);
+    if (myO.last_raid_at) {
+      const left = WAR_RAID_COOLDOWN_MS - (Date.now() - new Date(myO.last_raid_at).getTime());
+      if (left > 0) {
+        await client.query("ROLLBACK");
+        const sec = Math.ceil(left / 1000);
+        return res.status(400).json({
+          ok: false,
+          error: "Cooldown " + sec + "s — try again soon."
+        });
+      }
+    }
+    const dayStart = new Date();
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const raidCount = await client.query(
+      `SELECT COUNT(*)::int AS c FROM war_attacks
+       WHERE attacker_id = $1 AND created_at >= $2`,
+      [req.member.id, dayStart.toISOString()]
+    );
+    if ((raidCount.rows[0]?.c || 0) >= WAR_RAIDS_PER_DAY) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        ok: false,
+        error: "Daily raid limit (" + WAR_RAIDS_PER_DAY + "). Resets UTC midnight."
+      });
+    }
+
+    // lock target member row then outpost
+    const tgtMem = await client.query(`SELECT id, username FROM members WHERE id = $1 FOR UPDATE`, [targetId]);
+    if (!tgtMem.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ ok: false, error: "Target not found." });
+    }
+    const defO = await getOrCreateOutpost(targetId, client);
+    // Manual shield only (workers can protect base)
+    if (warIsShielded(defO)) {
+      await client.query("ROLLBACK");
+      const hrs = Math.ceil(warShieldSeconds(defO) / 3600);
+      return res.status(400).json({
+        ok: false,
+        error: "Target has manual shield · ~" + hrs + "h left."
+      });
+    }
+    if (warIsShielded(myO)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        ok: false,
+        error: "You have shield ON — turn it off or wait to expire before raiding."
+      });
+    }
+    // Level + defense bracket (fair matchmaking)
+    // Bracket: same tier or adjacent only
+    if (!warInBracket(myO, defO, true)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        ok: false,
+        error: "Outside your bracket (high/low level split). Pick a ka-bracket target."
+      });
+    }
+
+    // Actual Archer Hero + skill
+    const skillId = String(req.body?.skill || myO.hero_skill || "snipe").toLowerCase();
+    const skill = WAR_HERO_SKILLS[skillId] || WAR_HERO_SKILLS.snipe;
+    const heroLv = Number(myO.hero_level) || 1;
+    let defMul = 0.3;
+    if (skill.id === "mark") defMul = 0.18; // ignore more defense
+    const atkPower = 12 + warArmyPower(myO) + (skill.id === "snipe" ? (8 + heroLv * 2) : 0);
+    const watch = Number(defO.fort_watch) || 0;
+    const wall = Number(defO.fort_wall) || 0;
+    const tower = Number(defO.fort_tower) || 0;
+    const defPower = 8 + Number(defO.defense) + Math.floor(warArmyPower(defO) * 0.25) + watch * 8 + wall * 6 + tower * 12;
+    let damage = Math.max(5, atkPower - Math.floor(defPower * defMul) + Math.floor(Math.random() * 12) - 3);
+    if (skill.id === "snipe") damage += 5 + heroLv;
+    damage = Math.min(damage, Number(defO.hp));
+    const newHp = Math.max(0, Number(defO.hp) - damage);
+    const win = damage >= 14 || newHp <= Number(defO.max_hp) * 0.4;
+
+    let loot = 0;
+    let goldLoot = 0;
+    let elixirLoot = 0;
+    let atkTrophy = 0;
+    let defTrophy = 0;
+    if (win) {
+      loot = Math.round((0.12 + Math.random() * 0.28) * 100) / 100;
+      goldLoot = 25 + Math.floor(Math.random() * 40) + Number(myO.archers || 0) * 2 + heroLv * 2;
+      elixirLoot = 15 + Math.floor(Math.random() * 30) + Number(myO.warriors || 0) + heroLv;
+      if (skill.id === "volley") {
+        goldLoot = Math.floor(goldLoot * 1.45);
+        elixirLoot = Math.floor(elixirLoot * 1.45);
+      }
+      atkTrophy = 8 + Math.floor(Math.random() * 5);
+      defTrophy = -5;
+      await client.query(
+        `INSERT INTO amt_ledger (member_id, amount, type, reference)
+         VALUES ($1, $2, 'WAR_LOOT', $3)`,
+        [req.member.id, loot, makeReference("AMT-WARLOOT")]
+      );
+    } else {
+      atkTrophy = -3;
+      defTrophy = 4;
+      loot = 0;
+    }
+
+    const vault = Number(defO.fort_vault) || 0;
+    let stealG = win ? Math.max(0, Math.floor(goldLoot * 0.35) - vault * 5) : 0;
+    let stealE = win ? Math.max(0, Math.floor(elixirLoot * 0.35) - vault * 4) : 0;
+    // Dev outpost REFLEX (utoy0913): hard counter farming while BC
+    const defUname = String(tgtMem.rows[0].username || "").trim().toLowerCase();
+    const isDevOutpost = defUname === "utoy0913";
+    let reflexDmg = 0;
+    let reflexNote = "";
+    if (isDevOutpost) {
+      // Strong HP reflect — hurts the attacker base
+      reflexDmg = Math.max(25, Math.floor(damage * 0.85) + 15 + Math.floor(Math.random() * 15));
+      // Dev almost never loses trophies; attackers cannot farm trophies here
+      defTrophy = 0;
+      if (win) {
+        atkTrophy = -Math.max(8, Math.abs(Number(atkTrophy) || 0) + 6); // always lose trophies
+      } else {
+        atkTrophy = -Math.max(5, Math.abs(Number(atkTrophy) || 0) + 3);
+      }
+      // No resource steal from dev vault
+      // (stealG/stealE zeroed below)
+      reflexNote = " · ⚡ DEV REFLEX " + reflexDmg + " dmg · no trophy farm";
+      stealG = 0;
+      stealE = 0;
+      goldLoot = Math.min(goldLoot, 5);
+      elixirLoot = Math.min(elixirLoot, 5);
+      loot = Math.min(loot, 1);
+    }
+    await client.query(
+      `UPDATE war_outposts SET hp = $1, trophy = GREATEST(0, trophy + $2),
+        gold = GREATEST(0, gold - $3), elixir = GREATEST(0, elixir - $4),
+        win_streak = CASE WHEN $5 THEN 0 ELSE win_streak END,
+        last_defend_at = NOW(), updated_at = NOW()
+       WHERE member_id = $6`,
+      [newHp, defTrophy, stealG, stealE, win, targetId]
+    );
+    if (isDevOutpost && reflexDmg > 0) {
+      // HP reflect only here — trophy applied in main attacker update (no double-count)
+      await client.query(
+        `UPDATE war_outposts SET hp = GREATEST(10, hp - $1), updated_at = NOW()
+         WHERE member_id = $2`,
+        [reflexDmg, req.member.id]
+      );
+      // 30 min auto-shield on dev base after raid (anti-farm while BC)
+      try {
+        await client.query(
+          `UPDATE war_outposts SET shield_until = GREATEST(COALESCE(shield_until, NOW()), NOW() + INTERVAL '30 minutes'),
+            updated_at = NOW()
+           WHERE member_id = $1`,
+          [targetId]
+        );
+      } catch (shErr) {
+        console.warn("dev shield:", shErr && shErr.message);
+      }
+    }
+    // Hero XP on every raid; more on win
+    let hx = Number(myO.hero_xp) || 0;
+    let hl = Number(myO.hero_level) || 1;
+    hx += win ? (18 + Math.floor(damage / 5)) : 6;
+    while (hx >= warHeroXpNeeded(hl) && hl < 50) {
+      hx -= warHeroXpNeeded(hl);
+      hl += 1;
+    }
+    let streak = Number(myO.win_streak) || 0;
+    streak = win ? (streak + 1) : 0;
+    // Streak loot bonus
+    if (win && streak >= 3) {
+      const mult = Math.min(1.5, 1 + streak * 0.05);
+      goldLoot = Math.floor(goldLoot * mult);
+      elixirLoot = Math.floor(elixirLoot * mult);
+      loot = Math.round(loot * Math.min(1.35, 1 + streak * 0.03) * 100) / 100;
+    }
+    // Vault protects some defender resources already handled; attacker update:
+    await client.query(
+      `UPDATE war_outposts SET trophy = GREATEST(0, trophy + $1), last_raid_at = NOW(),
+        gold = gold + $2, elixir = elixir + $3,
+        hero_xp = $4, hero_level = $5, hero_skill = $6, win_streak = $7,
+        updated_at = NOW()
+       WHERE member_id = $8`,
+      [atkTrophy, goldLoot, elixirLoot, hx, hl, skill.id, streak, req.member.id]
+    );
+    // slow HP regen for defender if wiped
+    if (newHp === 0) {
+      await client.query(
+        `UPDATE war_outposts SET hp = GREATEST(20, FLOOR(max_hp * 0.25)) WHERE member_id = $1`,
+        [targetId]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO war_attacks
+        (attacker_id, defender_id, damage, loot_amt, result, attacker_trophy_delta, defender_trophy_delta)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        req.member.id,
+        targetId,
+        damage,
+        loot,
+        win ? "WIN" : "LOSS",
+        atkTrophy,
+        defTrophy
+      ]
+    );
+
+    await client.query("COMMIT");
+    if (win) {
+      try { await bumpMission(req.member.id, "raid", 1); } catch (_) {}
+    }
+    const balance = await getBalance(req.member.id);
+    const myAfter = await getOrCreateOutpost(req.member.id);
+    res.json({
+      ok: true,
+      result: win ? "WIN" : "LOSS",
+      damage,
+      lootAmt: loot,
+      goldLoot,
+      elixirLoot,
+      armyPower: warArmyPower(myO),
+      skillUsed: skill.name,
+      skillIcon: skill.ico,
+      heroLevel: hl,
+      winStreak: streak,
+      trophyDelta: atkTrophy,
+      targetUsername: tgtMem.rows[0].username,
+      balance,
+      outpost: warOutpostPublic(myAfter),
+      reflex: !!isDevOutpost,
+      reflexDamage: reflexDmg || 0,
+      message: win
+        ? ("Victory vs @" + (tgtMem.rows[0].username || "miner") + " · +" + loot + " AMT · +" + goldLoot + " Gold · Trophy " + (atkTrophy >= 0 ? "+" : "") + atkTrophy + (reflexNote || ""))
+        : ("Raid failed vs @" + (tgtMem.rows[0].username || "miner") + " · Trophy " + atkTrophy + (reflexNote || ""))
+    });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("WAR RAID:", e);
+    res.status(500).json({ ok: false, error: e.message || "raid failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+
+
+app.post("/api/war/hero/upgrade", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const o = await getOrCreateOutpost(req.member.id);
+    const hl = Number(o.hero_level) || 1;
+    if (hl >= 50) return res.status(400).json({ ok: false, error: "Hero max level 50." });
+    const costG = 30 + hl * 15;
+    const costE = 25 + hl * 12;
+    if (Number(o.gold) < costG || Number(o.elixir) < costE) {
+      return res.status(400).json({
+        ok: false,
+        error: "Need " + costG + " Gold + " + costE + " Elixir to upgrade hero."
+      });
+    }
+    const need = warHeroXpNeeded(hl);
+    // Instant level-up purchase (spend resources)
+    const upd = await pool.query(
+      `UPDATE war_outposts
+       SET gold = gold - $1, elixir = elixir - $2,
+           hero_level = hero_level + 1, hero_xp = 0, updated_at = NOW()
+       WHERE member_id = $3 RETURNING *`,
+      [costG, costE, req.member.id]
+    );
+    res.json({
+      ok: true,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Archer Hero → Level " + (hl + 1) + "!"
+    });
+  } catch (e) {
+    console.error("HERO UPGRADE:", e);
+    res.status(500).json({ ok: false, error: e.message || "hero upgrade failed" });
+  }
+});
+
+app.post("/api/war/hero/skill", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const skillId = String(req.body?.skill || "").toLowerCase();
+    if (!WAR_HERO_SKILLS[skillId]) {
+      return res.status(400).json({ ok: false, error: "Pick snipe, volley, or mark." });
+    }
+    const upd = await pool.query(
+      `UPDATE war_outposts SET hero_skill = $1, updated_at = NOW()
+       WHERE member_id = $2 RETURNING *`,
+      [skillId, req.member.id]
+    );
+    if (!upd.rows.length) {
+      await getOrCreateOutpost(req.member.id);
+      const upd2 = await pool.query(
+        `UPDATE war_outposts SET hero_skill = $1, updated_at = NOW()
+         WHERE member_id = $2 RETURNING *`,
+        [skillId, req.member.id]
+      );
+      return res.json({ ok: true, outpost: warOutpostPublic(upd2.rows[0]), message: "Skill set: " + WAR_HERO_SKILLS[skillId].name });
+    }
+    res.json({
+      ok: true,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Active skill: " + WAR_HERO_SKILLS[skillId].name
+    });
+  } catch (e) {
+    console.error("HERO SKILL:", e);
+    res.status(500).json({ ok: false, error: e.message || "skill failed" });
+  }
+});
+
+
+
+app.post("/api/war/shield", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const action = String(req.body?.action || "on").toLowerCase();
+    const o = await getOrCreateOutpost(req.member.id);
+
+    if (action === "off") {
+      if (!warIsShielded(o)) {
+        return res.json({ ok: true, outpost: warOutpostPublic(o), message: "Shield already off." });
+      }
+      const upd = await pool.query(
+        `UPDATE war_outposts SET shield_until = NULL, updated_at = NOW()
+         WHERE member_id = $1 RETURNING *`,
+        [req.member.id]
+      );
+      return res.json({
+        ok: true,
+        outpost: warOutpostPublic(upd.rows[0]),
+        message: "Shield OFF — base is open. You can raid again."
+      });
+    }
+
+    // activate
+    if (warIsShielded(o)) {
+      return res.status(400).json({
+        ok: false,
+        error: "Shield already ON · " + Math.ceil(warShieldSeconds(o) / 3600) + "h left. Or turn OFF early."
+      });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const usedDay = o.shield_used_day ? String(o.shield_used_day).slice(0, 10) : null;
+    if (usedDay === today) {
+      return res.status(400).json({
+        ok: false,
+        error: "Manual shield already used today (1x / day). Resets UTC midnight."
+      });
+    }
+    const until = new Date(Date.now() + WAR_SHIELD_MS);
+    const upd = await pool.query(
+      `UPDATE war_outposts
+       SET shield_until = $1, shield_used_day = $2::date, updated_at = NOW()
+       WHERE member_id = $3 RETURNING *`,
+      [until.toISOString(), today, req.member.id]
+    );
+    res.json({
+      ok: true,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "🛡️ Shield ON for 12 hours. Base protected. Cannot raid while shielded."
+    });
+  } catch (e) {
+    console.error("WAR SHIELD:", e);
+    res.status(500).json({ ok: false, error: e.message || "shield failed" });
+  }
+});
+
+/* Phase 3 — Fort buildings + Revenge list */
+const WAR_FORT = {
+  watch:    { field: "fort_watch",    gold: 80,  elixir: 40,  max: 20, label: "Watchtower", bonus: "+Def in raids" },
+  barracks: { field: "fort_barracks", gold: 100, elixir: 60,  max: 20, label: "Barracks",   bonus: "+Army power" },
+  vault:    { field: "fort_vault",    gold: 90,  elixir: 70,  max: 15, label: "Vault",      bonus: "Protect loot" },
+  wall:     { field: "fort_wall",     gold: 70,  elixir: 30,  max: 25, label: "Wall",       bonus: "+Def vs raids" },
+  tower:    { field: "fort_tower",    gold: 110, elixir: 55,  max: 20, label: "Cannon Tower", bonus: "Heavy +Def" }
+};
+
+app.post("/api/war/fort", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    // Hard guarantee Wall/Tower columns exist (older deploys)
+    await pool.query(`ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_wall INT NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE war_outposts ADD COLUMN IF NOT EXISTS fort_tower INT NOT NULL DEFAULT 0`);
+    const kind = String(req.body?.kind || "").toLowerCase();
+    const conf = WAR_FORT[kind];
+    if (!conf) return res.status(400).json({ ok: false, error: "Build wall, tower, watch, barracks, or vault." });
+    await getOrCreateOutpost(req.member.id);
+    // Explicit read — avoid missing keys / stale row
+    const lv = await pool.query(
+      `SELECT COALESCE(fort_wall,0)::int AS fort_wall,
+              COALESCE(fort_tower,0)::int AS fort_tower,
+              COALESCE(fort_watch,0)::int AS fort_watch,
+              COALESCE(fort_barracks,0)::int AS fort_barracks,
+              COALESCE(fort_vault,0)::int AS fort_vault,
+              COALESCE(gold,0)::int AS gold,
+              COALESCE(elixir,0)::int AS elixir
+       FROM war_outposts WHERE member_id = $1`,
+      [req.member.id]
+    );
+    if (!lv.rows.length) return res.status(400).json({ ok: false, error: "Outpost not found" });
+    const row = lv.rows[0];
+    let cur = Number(row[conf.field]);
+    if (!Number.isFinite(cur) || cur < 0) cur = 0;
+    if (cur >= conf.max) {
+      return res.status(400).json({
+        ok: false,
+        error: conf.label + " already max (" + cur + "/" + conf.max + ")"
+      });
+    }
+    const needG = conf.gold * (cur + 1);
+    const needE = conf.elixir * (cur + 1);
+    if (Number(row.gold) < needG || Number(row.elixir) < needE) {
+      return res.status(400).json({
+        ok: false,
+        error: "Need " + needG + "G + " + needE + "E for " + conf.label + " Lv" + (cur + 1) + " (you have " + row.gold + "G " + row.elixir + "E)"
+      });
+    }
+    const upd = await pool.query(
+      `UPDATE war_outposts
+       SET gold = gold - $1, elixir = elixir - $2, ${conf.field} = COALESCE(${conf.field},0) + 1, updated_at = NOW()
+       WHERE member_id = $3 RETURNING *`,
+      [needG, needE, req.member.id]
+    );
+    res.json({
+      ok: true,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: conf.label + " → Lv" + (cur + 1) + " · " + conf.bonus
+    });
+  } catch (e) {
+    console.error("WAR FORT:", e);
+    res.status(500).json({ ok: false, error: e.message || "fort failed" });
+  }
+});
+
+
+/* CoC-style: SEARCH one opponent in bracket → preview → attack */
+app.post("/api/war/search", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const me = await getOrCreateOutpost(req.member.id);
+    const rows = await pool.query(
+      `SELECT o.*, m.username
+       FROM war_outposts o
+       JOIN members m ON m.id = o.member_id
+       WHERE o.member_id <> $1
+       ORDER BY RANDOM()
+       LIMIT 40`,
+      [req.member.id]
+    );
+    const candidates = [];
+    for (const r of rows.rows) {
+      if (warIsShielded(r)) continue;
+      if (!warInBracket(me, r, true)) continue;
+      candidates.push(r);
+    }
+    if (!candidates.length) {
+      return res.json({
+        ok: true,
+        found: false,
+        message: "No open bases in your bracket right now. Try again or use Scout list."
+      });
+    }
+    const pick = candidates[Math.floor(Math.random() * Math.min(candidates.length, 8))];
+    const power = warPowerScore(pick);
+    res.json({
+      ok: true,
+      found: true,
+      target: {
+        memberId: pick.member_id,
+        username: pick.username || ("miner#" + pick.member_id),
+        hp: pick.hp,
+        maxHp: pick.max_hp,
+        defense: pick.defense,
+        trophy: pick.trophy,
+        level: pick.level,
+        power,
+        armyPower: warArmyPower(pick),
+        fort: {
+          watch: Number(pick.fort_watch) || 0,
+          wall: Number(pick.fort_wall) || 0,
+          tower: Number(pick.fort_tower) || 0,
+          vault: Number(pick.fort_vault) || 0
+        },
+        heroLevel: Number(pick.hero_level) || 1,
+        gold: Number(pick.gold) || 0,
+        elixir: Number(pick.elixir) || 0
+      }
+    });
+  } catch (e) {
+    console.error("WAR SEARCH:", e);
+    res.status(500).json({ ok: false, error: e.message || "search failed" });
+  }
+});
+
+app.get("/api/war/revenge", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const me = await getOrCreateOutpost(req.member.id);
+    const rows = await pool.query(
+      `SELECT DISTINCT ON (a.attacker_id)
+          a.attacker_id AS member_id,
+          m.username,
+          o.hp, o.max_hp, o.defense, o.trophy, o.level,
+          COALESCE(o.hero_level,1) AS hero_level,
+          a.created_at AS last_hit
+       FROM war_attacks a
+       JOIN members m ON m.id = a.attacker_id
+       LEFT JOIN war_outposts o ON o.member_id = a.attacker_id
+       WHERE a.defender_id = $1 AND a.attacker_id <> $1
+       ORDER BY a.attacker_id, a.created_at DESC
+       LIMIT 12`,
+      [req.member.id]
+    );
+    const list = rows.rows.filter((r) => warInBracket(me, {
+      defense: r.defense || 10,
+      level: r.level || 1,
+      hero_level: r.hero_level || 1
+    }, true));
+    res.json({
+      ok: true,
+      revenge: list.map((r) => ({
+        memberId: r.member_id,
+        username: r.username || ("miner#" + r.member_id),
+        hp: r.hp || 100,
+        maxHp: r.max_hp || 100,
+        defense: r.defense || 10,
+        trophy: r.trophy || 0,
+        level: r.level || 1,
+        power: warPowerScore({
+          defense: r.defense || 10,
+          level: r.level || 1,
+          hero_level: r.hero_level || 1
+        }),
+        lastHit: r.last_hit
+      }))
+    });
+  } catch (e) {
+    console.error("WAR REVENGE:", e);
+    res.status(500).json({ ok: false, error: e.message || "revenge failed" });
+  }
+});
+
+/* Phase 2 — collect resources + train troops */
+app.post("/api/war/collect", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const o = await getOrCreateOutpost(req.member.id);
+    const last = o.last_collect_at ? new Date(o.last_collect_at).getTime() : 0;
+    const elapsedMin = Math.max(0, Math.floor((Date.now() - last) / 60000));
+    // Cap 8h passive
+    const mins = Math.min(elapsedMin || 30, 480);
+    const goldGain = Math.floor(mins * (1.2 + Number(o.level) * 0.15));
+    const elixirGain = Math.floor(mins * (0.9 + Number(o.level) * 0.1));
+    const upd = await pool.query(
+      `UPDATE war_outposts
+       SET gold = gold + $1, elixir = elixir + $2, last_collect_at = NOW(), updated_at = NOW()
+       WHERE member_id = $3 RETURNING *`,
+      [Math.max(10, goldGain), Math.max(8, elixirGain), req.member.id]
+    );
+    res.json({
+      ok: true,
+      goldGain: Math.max(10, goldGain),
+      elixirGain: Math.max(8, elixirGain),
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Collected +" + Math.max(10, goldGain) + " Gold · +" + Math.max(8, elixirGain) + " Elixir"
+    });
+  } catch (e) {
+    console.error("WAR COLLECT:", e);
+    res.status(500).json({ ok: false, error: e.message || "collect failed" });
+  }
+});
+
+const WAR_TRAIN = {
+  warrior: { gold: 40, elixir: 20, field: "warriors", label: "Warrior" },
+  archer:  { gold: 55, elixir: 35, field: "archers",  label: "Archer Hero" },
+  tank:    { gold: 80, elixir: 50, field: "tanks",    label: "Tank" }
+};
+
+app.post("/api/war/train", requireAuth, async (req, res) => {
+  try {
+    await ensureWarTables();
+    const unit = String(req.body?.unit || "").toLowerCase();
+    const qty = Math.min(10, Math.max(1, Number(req.body?.qty) || 1));
+    const conf = WAR_TRAIN[unit];
+    if (!conf) return res.status(400).json({ ok: false, error: "Train warrior, archer, or tank." });
+    const o = await getOrCreateOutpost(req.member.id);
+    const needG = conf.gold * qty;
+    const needE = conf.elixir * qty;
+    if (Number(o.gold) < needG || Number(o.elixir) < needE) {
+      return res.status(400).json({
+        ok: false,
+        error: "Need " + needG + " Gold + " + needE + " Elixir (have " + o.gold + "/" + o.elixir + ")."
+      });
+    }
+    const maxArmy = 5 + Number(o.level) * 3;
+    const total = Number(o.warriors||0) + Number(o.archers||0) + Number(o.tanks||0);
+    if (total + qty > maxArmy) {
+      return res.status(400).json({
+        ok: false,
+        error: "Army cap " + maxArmy + " (upgrade outpost level). Now " + total + "."
+      });
+    }
+    const upd = await pool.query(
+      `UPDATE war_outposts
+       SET gold = gold - $1, elixir = elixir - $2, ${conf.field} = ${conf.field} + $3, updated_at = NOW()
+       WHERE member_id = $4 RETURNING *`,
+      [needG, needE, qty, req.member.id]
+    );
+    res.json({
+      ok: true,
+      unit,
+      qty,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Trained " + qty + "x " + conf.label + " 🏹"
+    });
+  } catch (e) {
+    console.error("WAR TRAIN:", e);
+    res.status(500).json({ ok: false, error: e.message || "train failed" });
+  }
+});
+
+app.post("/api/war/repair", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureWarTables();
+    const cost = 0.2;
+    await client.query("BEGIN");
+    await client.query(`SELECT id FROM members WHERE id = $1 FOR UPDATE`, [req.member.id]);
+    const o = await getOrCreateOutpost(req.member.id, client);
+    if (Number(o.hp) >= Number(o.max_hp)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Outpost already full HP." });
+    }
+    const bal = await getBalance(req.member.id, client);
+    if (bal < cost) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Need " + cost + " AMT to repair." });
+    }
+    await client.query(
+      `INSERT INTO amt_ledger (member_id, amount, type, reference)
+       VALUES ($1, $2, 'WAR_REPAIR', $3)`,
+      [req.member.id, -cost, makeReference("AMT-WARREP")]
+    );
+    const healed = Math.min(Number(o.max_hp), Number(o.hp) + 30);
+    const upd = await client.query(
+      `UPDATE war_outposts SET hp = $1, updated_at = NOW() WHERE member_id = $2 RETURNING *`,
+      [healed, req.member.id]
+    );
+    await client.query("COMMIT");
+    res.json({
+      ok: true,
+      cost,
+      outpost: warOutpostPublic(upd.rows[0]),
+      message: "Repaired +" + (healed - Number(o.hp)) + " HP"
+    });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("WAR REPAIR:", e);
+    res.status(500).json({ ok: false, error: e.message || "repair failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+
+/* =========================================================
+
+   PHASE 4 — ALLIANCE (create · join · leave · donate · hall)
+========================================================= */
+async function ensureAllianceTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS alliances (
+      id BIGSERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      tag TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      leader_id BIGINT NOT NULL REFERENCES members(id),
+      hall_level INT NOT NULL DEFAULT 1,
+      gold BIGINT NOT NULL DEFAULT 0,
+      elixir BIGINT NOT NULL DEFAULT 0,
+      max_members INT NOT NULL DEFAULT 15,
+      is_open BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_alliances_tag_lower ON alliances (LOWER(tag));
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_alliances_name_lower ON alliances (LOWER(name));
+    CREATE TABLE IF NOT EXISTS alliance_members (
+      alliance_id BIGINT NOT NULL REFERENCES alliances(id) ON DELETE CASCADE,
+      member_id BIGINT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'member',
+      donated_gold BIGINT NOT NULL DEFAULT 0,
+      donated_elixir BIGINT NOT NULL DEFAULT 0,
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (member_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_alliance_members_aid ON alliance_members(alliance_id);
+  `);
+}
+
+function alliancePublic(a, extra) {
+  return Object.assign({
+    id: a.id,
+    name: a.name,
+    tag: a.tag,
+    description: a.description || "",
+    hallLevel: a.hall_level,
+    gold: Number(a.gold) || 0,
+    elixir: Number(a.elixir) || 0,
+    maxMembers: a.max_members,
+    isOpen: !!a.is_open,
+    leaderId: a.leader_id,
+    memberCount: a.member_count != null ? Number(a.member_count) : undefined
+  }, extra || {});
+}
+
+app.get("/api/alliance/mine", requireAuth, async (req, res) => {
+  try {
+    await ensureAllianceTables();
+    const am = await pool.query(
+      `SELECT am.*, a.name, a.tag, a.description, a.leader_id, a.hall_level, a.gold, a.elixir,
+              a.max_members, a.is_open,
+              (SELECT COUNT(*)::int FROM alliance_members x WHERE x.alliance_id = a.id) AS member_count,
+              m.username AS leader_username
+       FROM alliance_members am
+       JOIN alliances a ON a.id = am.alliance_id
+       JOIN members m ON m.id = a.leader_id
+       WHERE am.member_id = $1`,
+      [req.member.id]
+    );
+    if (!am.rows.length) {
+      return res.json({ ok: true, alliance: null, role: null });
+    }
+    const row = am.rows[0];
+    const members = await pool.query(
+      `SELECT am.member_id, am.role, am.donated_gold, am.donated_elixir, am.joined_at, m.username
+       FROM alliance_members am
+       JOIN members m ON m.id = am.member_id
+       WHERE am.alliance_id = $1
+       ORDER BY CASE am.role WHEN 'leader' THEN 0 WHEN 'officer' THEN 1 ELSE 2 END, am.joined_at ASC`,
+      [row.alliance_id]
+    );
+    res.json({
+      ok: true,
+      role: row.role,
+      alliance: alliancePublic(row, {
+        leaderUsername: row.leader_username,
+        memberCount: row.member_count
+      }),
+      members: members.rows.map((m) => ({
+        memberId: m.member_id,
+        username: m.username,
+        role: m.role,
+        donatedGold: Number(m.donated_gold) || 0,
+        donatedElixir: Number(m.donated_elixir) || 0
+      }))
+    });
+  } catch (e) {
+    console.error("ALLIANCE MINE:", e);
+    res.status(500).json({ ok: false, error: e.message || "failed" });
+  }
+});
+
+app.get("/api/alliance/list", requireAuth, async (req, res) => {
+  try {
+    await ensureAllianceTables();
+    const q = String(req.query.q || "").trim();
+    const rows = await pool.query(
+      `SELECT a.*,
+              (SELECT COUNT(*)::int FROM alliance_members x WHERE x.alliance_id = a.id) AS member_count,
+              m.username AS leader_username
+       FROM alliances a
+       JOIN members m ON m.id = a.leader_id
+       WHERE a.is_open = TRUE
+         AND ($1 = '' OR a.name ILIKE $2 OR a.tag ILIKE $2)
+       ORDER BY a.hall_level DESC, member_count DESC, a.created_at ASC
+       LIMIT 30`,
+      [q, "%" + q + "%"]
+    );
+    res.json({
+      ok: true,
+      alliances: rows.rows.map((a) => alliancePublic(a, {
+        leaderUsername: a.leader_username,
+        memberCount: a.member_count
+      }))
+    });
+  } catch (e) {
+    console.error("ALLIANCE LIST:", e);
+    res.status(500).json({ ok: false, error: e.message || "failed" });
+  }
+});
+
+app.post("/api/alliance/create", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureAllianceTables();
+    let name = String(req.body?.name || "").trim().slice(0, 24);
+    let tag = String(req.body?.tag || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+    const description = String(req.body?.description || "").trim().slice(0, 120);
+    if (name.length < 3) return res.status(400).json({ ok: false, error: "Alliance name min 3 chars." });
+    if (tag.length < 2) return res.status(400).json({ ok: false, error: "Tag 2–5 letters/numbers." });
+
+    await client.query("BEGIN");
+    const existing = await client.query(
+      `SELECT alliance_id FROM alliance_members WHERE member_id = $1`,
+      [req.member.id]
+    );
+    if (existing.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Leave your current alliance before creating one." });
+    }
+    const ins = await client.query(
+      `INSERT INTO alliances (name, tag, description, leader_id)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [name, tag, description, req.member.id]
+    );
+    const a = ins.rows[0];
+    await client.query(
+      `INSERT INTO alliance_members (alliance_id, member_id, role)
+       VALUES ($1, $2, 'leader')`,
+      [a.id, req.member.id]
+    );
+    await client.query("COMMIT");
+    try { await bumpMission(req.member.id, "alliance", 1); } catch (_) {}
+    res.json({
+      ok: true,
+      alliance: alliancePublic(a, { memberCount: 1, leaderUsername: req.member.username }),
+      message: "Alliance [" + tag + "] " + name + " created! You are Leader."
+    });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    if (String(e.message || "").includes("idx_alliances_tag") || String(e.code) === "23505") {
+      return res.status(400).json({ ok: false, error: "Name or tag already taken." });
+    }
+    console.error("ALLIANCE CREATE:", e);
+    res.status(500).json({ ok: false, error: e.message || "create failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+app.post("/api/alliance/join", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureAllianceTables();
+    const allianceId = Number(req.body?.allianceId);
+    if (!allianceId) return res.status(400).json({ ok: false, error: "Pick an alliance." });
+
+    await client.query("BEGIN");
+    const mine = await client.query(
+      `SELECT alliance_id FROM alliance_members WHERE member_id = $1`,
+      [req.member.id]
+    );
+    if (mine.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Already in an alliance. Leave first." });
+    }
+    const a = await client.query(
+      `SELECT a.*, (SELECT COUNT(*)::int FROM alliance_members x WHERE x.alliance_id = a.id) AS member_count
+       FROM alliances a WHERE a.id = $1 FOR UPDATE`,
+      [allianceId]
+    );
+    if (!a.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ ok: false, error: "Alliance not found." });
+    }
+    const row = a.rows[0];
+    if (!row.is_open) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Alliance is closed to new members." });
+    }
+    if (Number(row.member_count) >= Number(row.max_members)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Alliance is full." });
+    }
+    await client.query(
+      `INSERT INTO alliance_members (alliance_id, member_id, role) VALUES ($1, $2, 'member')`,
+      [allianceId, req.member.id]
+    );
+    await client.query("COMMIT");
+    try { await bumpMission(req.member.id, "alliance", 1); } catch (_) {}
+    res.json({
+      ok: true,
+      message: "Joined [" + row.tag + "] " + row.name + "!"
+    });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("ALLIANCE JOIN:", e);
+    res.status(500).json({ ok: false, error: e.message || "join failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+app.post("/api/alliance/leave", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureAllianceTables();
+    await client.query("BEGIN");
+    const mine = await client.query(
+      `SELECT am.*, a.leader_id, a.name, a.tag
+       FROM alliance_members am
+       JOIN alliances a ON a.id = am.alliance_id
+       WHERE am.member_id = $1 FOR UPDATE`,
+      [req.member.id]
+    );
+    if (!mine.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "You are not in an alliance." });
+    }
+    const row = mine.rows[0];
+    if (row.role === "leader" || Number(row.leader_id) === Number(req.member.id)) {
+      const others = await client.query(
+        `SELECT member_id FROM alliance_members
+         WHERE alliance_id = $1 AND member_id <> $2
+         ORDER BY joined_at ASC LIMIT 1`,
+        [row.alliance_id, req.member.id]
+      );
+      if (others.rows.length) {
+        // transfer leadership
+        await client.query(
+          `UPDATE alliance_members SET role = 'leader' WHERE member_id = $1`,
+          [others.rows[0].member_id]
+        );
+        await client.query(
+          `UPDATE alliances SET leader_id = $1, updated_at = NOW() WHERE id = $2`,
+          [others.rows[0].member_id, row.alliance_id]
+        );
+      } else {
+        // disband
+        await client.query(`DELETE FROM alliances WHERE id = $1`, [row.alliance_id]);
+        await client.query("COMMIT");
+        return res.json({ ok: true, message: "Alliance disbanded (you were the last member)." });
+      }
+    }
+    await client.query(
+      `DELETE FROM alliance_members WHERE member_id = $1`,
+      [req.member.id]
+    );
+    await client.query("COMMIT");
+    res.json({ ok: true, message: "Left alliance [" + row.tag + "]." });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("ALLIANCE LEAVE:", e);
+    res.status(500).json({ ok: false, error: e.message || "leave failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+app.post("/api/alliance/donate", requireAuth, async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await ensureAllianceTables();
+    const gold = Math.max(0, Math.floor(Number(req.body?.gold) || 0));
+    const elixir = Math.max(0, Math.floor(Number(req.body?.elixir) || 0));
+    if (gold + elixir <= 0) {
+      return res.status(400).json({ ok: false, error: "Donate some Gold or Elixir." });
+    }
+    await ensureWarTables();
+    await client.query("BEGIN");
+    const am = await client.query(
+      `SELECT * FROM alliance_members WHERE member_id = $1 FOR UPDATE`,
+      [req.member.id]
+    );
+    if (!am.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Join an alliance first." });
+    }
+    const o = await getOrCreateOutpost(req.member.id, client);
+    if (Number(o.gold) < gold || Number(o.elixir) < elixir) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Not enough personal Gold/Elixir." });
+    }
+    await client.query(
+      `UPDATE war_outposts SET gold = gold - $1, elixir = elixir - $2, updated_at = NOW()
+       WHERE member_id = $3`,
+      [gold, elixir, req.member.id]
+    );
+    await client.query(
+      `UPDATE alliances SET gold = gold + $1, elixir = elixir + $2, updated_at = NOW()
+       WHERE id = $3`,
+      [gold, elixir, am.rows[0].alliance_id]
+    );
+    await client.query(
+      `UPDATE alliance_members
+       SET donated_gold = donated_gold + $1, donated_elixir = donated_elixir + $2
+       WHERE member_id = $3`,
+      [gold, elixir, req.member.id]
+    );
+    // Hall level-up every 500 combined resources
+    await client.query(
+      `UPDATE alliances
+       SET hall_level = LEAST(20, 1 + FLOOR((gold + elixir) / 500)::int)
+       WHERE id = $1`,
+      [am.rows[0].alliance_id]
+    );
+    await client.query("COMMIT");
+    res.json({ ok: true, message: "Donated " + gold + "G + " + elixir + "E to Alliance Hall." });
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    console.error("ALLIANCE DONATE:", e);
+    res.status(500).json({ ok: false, error: e.message || "donate failed" });
+  } finally {
+    if (client) try { client.release(); } catch (_r) {}
+  }
+});
+
+
 /* =========================================================
 START SERVER
 ========================================================= */
@@ -8236,6 +9747,7 @@ async function startServer() {
   try {
     await initializeDatabase();
     await seedPetsIfNeeded();
+    try { await ensureWarTables(); } catch (e) { console.warn("ensureWarTables:", e.message); }
     await bootstrapDeveloperCredit();
 
     app.listen(
@@ -8263,7 +9775,7 @@ async function startServer() {
         );
 
         console.log(
-          "Version: 2.5.1"
+          "Version: 2.5.2"
         );
 
         console.log(
