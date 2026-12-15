@@ -1546,10 +1546,13 @@ Unlink Pi Wallet
 
 <div class="card">
 <div class="card-title">SEND AMT</div>
+<p class="muted" style="font-size:11px;margin:0 0 12px;line-height:1.45">
+Send in-app AMT ledger balance. Recipient can be <b>username</b> (e.g. utoy0913) <b>or</b> AMT ledger wallet address.
+</p>
 
 <div class="form-group">
-<label>Recipient AMT App Wallet Address</label>
-<input id="sendTo" class="input" placeholder="AMT wallet address">
+<label>Recipient (username or AMT ledger address)</label>
+<input id="sendTo" class="input" placeholder="username or AMT-… / G… ledger address" autocomplete="off">
 </div>
 
 <div class="form-group">
@@ -1989,17 +1992,26 @@ SELECT 180D
 <div id="petOutpostPanel" class="hidden">
 <div class="card">
 <div class="card-title">🏰 OUTPOST WAR</div>
-<div class="muted" style="font-size:12px;margin-bottom:10px">Send a pet to defend / raid. Uses energy + skill power.</div>
+<div class="muted" style="font-size:12px;margin-bottom:10px">Pick one of your pets to raid. Uses energy + skill. Cooldown applies after attack.</div>
 <div class="grid" style="margin-bottom:12px">
 <div class="stat"><div class="stat-label">Outpost Lv</div><div class="stat-value" id="outpostLv">1</div></div>
 <div class="stat"><div class="stat-label">Wins</div><div class="stat-value" id="outpostWins">0</div></div>
 <div class="stat"><div class="stat-label">Losses</div><div class="stat-value" id="outpostLosses">0</div></div>
 </div>
-<div class="form-group">
-<label>Select pet ID (from My Pets)</label>
-<input id="outpostPetId" class="input" type="number" placeholder="Pet ID">
+<div class="grid" style="margin-bottom:12px">
+<div class="stat"><div class="stat-label">Trophies</div><div class="stat-value" id="outpostTrophies">0</div></div>
+<div class="stat"><div class="stat-label">Shield</div><div class="stat-value" id="outpostShield">—</div></div>
+<div class="stat"><div class="stat-label">Cooldown</div><div class="stat-value" id="outpostCd">Ready</div></div>
 </div>
-<button class="primary" onclick="startOutpostWar()">⚔️ START OUTPOST WAR</button>
+<div class="form-group">
+<label>Select your pet</label>
+<select id="outpostPetSelect" class="input">
+<option value="">Loading pets…</option>
+</select>
+<input id="outpostPetId" type="hidden" value="">
+</div>
+<button class="primary" id="outpostWarBtn" onclick="startOutpostWar()">⚔️ START OUTPOST WAR</button>
+<button class="secondary" style="margin-top:8px" onclick="loadOutpost(); fillOutpostPetSelect();">🔄 Refresh outpost</button>
 <div id="outpostResult" class="spin-result" style="margin-top:12px"></div>
 </div>
 </div>
@@ -3072,52 +3084,75 @@ async function claimOnchainDeposit(){
 ============================================================ */
 
 async function sendAMT(){
+  const raw = ($("sendTo") && $("sendTo").value || "").trim();
+  const amount = num($("sendAmount") && $("sendAmount").value);
 
-const recipient=
-$("sendTo").value.trim();
+  if (!raw) {
+    return showToast("Enter recipient username or AMT ledger address.", true);
+  }
+  if (!(amount > 0)) {
+    return showToast("Enter a valid AMT amount.", true);
+  }
 
-const amount=
-num($("sendAmount").value);
+  // Username vs ledger/address:
+  // - AMT-… or G… or long hex-like → address
+  // - otherwise treat as username (strip leading @)
+  let recipient = raw;
+  let username = "";
+  const isAddress =
+    /^AMT[-_]/i.test(raw) ||
+    /^G[A-Z0-9]{20,}$/i.test(raw) ||
+    (/^[0-9a-fA-F]{32,}$/.test(raw) && raw.length >= 32);
 
-if(!recipient){
-return showToast(
-"Enter the recipient wallet address.",
-true
-);
-}
+  if (!isAddress) {
+    username = raw.replace(/^@+/, "").trim();
+    recipient = username;
+  }
 
-if(amount<=0){
-return showToast(
-"Enter a valid AMT amount.",
-true
-);
-}
+  try {
+    // Primary: ledger send (backend should accept username OR address)
+    await api("/api/ledger/send", {
+      method: "POST",
+      body: JSON.stringify({
+        recipient: recipient,
+        username: username || undefined,
+        toUsername: username || undefined,
+        amount: amount
+      })
+    });
 
-try{
-
-await api("/api/ledger/send",{
-method:"POST",
-body:JSON.stringify({
-recipient,
-amount
-})
-});
-
-$("sendTo").value="";
-$("sendAmount").value="";
-
-showToast("AMT sent successfully.");
-
-await refreshWallet();
-
-}catch(error){
-
-showToast(
-error.message,
-true
-);
-
-}
+    if ($("sendTo")) $("sendTo").value = "";
+    if ($("sendAmount")) $("sendAmount").value = "";
+    showToast("AMT sent to " + (username || recipient));
+    await refreshWallet();
+    if (typeof loadAmtHistory === "function") {
+      try { loadAmtHistory("SEND"); } catch (_) {}
+    }
+  } catch (error) {
+    const msg = (error && error.message) || "Send failed";
+    // Fallback: some backends use /api/wallet/send or /api/transfer
+    if (/404|not found|route/i.test(msg)) {
+      try {
+        await api("/api/wallet/send", {
+          method: "POST",
+          body: JSON.stringify({
+            to: recipient,
+            username: username || undefined,
+            amount: amount
+          })
+        });
+        if ($("sendTo")) $("sendTo").value = "";
+        if ($("sendAmount")) $("sendAmount").value = "";
+        showToast("AMT sent to " + (username || recipient));
+        await refreshWallet();
+        return;
+      } catch (e2) {
+        showToast(e2.message || msg, true);
+        return;
+      }
+    }
+    showToast(msg, true);
+  }
 }
 
 /* ============================================================
@@ -3261,9 +3296,32 @@ async function doDailySpin(){
     if(btn){btn.disabled=true;btn.textContent="SPINNING…";}
     if($("spinResult")) $("spinResult").textContent="";
 
-    // Real API only — no silent demo fallback
-    const data=await api("/api/spin/claim",{method:"POST",body:JSON.stringify({})});
-    let amount=Number(data.amount||data.prize||0);
+    // Try primary + fallbacks (some deploys renamed routes)
+    let data=null;
+    let lastErr=null;
+    const endpoints=[
+      "/api/spin/claim",
+      "/api/daily/spin",
+      "/api/rewards/spin",
+      "/api/daily/claim"
+    ];
+    for(let i=0;i<endpoints.length;i++){
+      try{
+        data=await api(endpoints[i],{method:"POST",body:JSON.stringify({})});
+        lastErr=null;
+        break;
+      }catch(err){
+        lastErr=err;
+        const m=(err&&err.message)||"";
+        // only continue on 404 / not found
+        if(!/404|not found|cannot POST|route/i.test(m)) break;
+      }
+    }
+    if(!data){
+      throw lastErr||new Error("Spin API unavailable");
+    }
+
+    let amount=Number(data.amount||data.prize||data.reward||0);
     let index=SPIN_PRIZES.indexOf(amount);
     if(index<0){
       index=SPIN_PRIZES.reduce((best,p,i)=>Math.abs(p-amount)<Math.abs(SPIN_PRIZES[best]-amount)?i:best,0);
@@ -3276,6 +3334,9 @@ async function doDailySpin(){
 
     await loadDailyStatus();
     await refreshWallet();
+    if(typeof loadAmtHistory==="function"){
+      try{loadAmtHistory("SPIN_REWARD");}catch(_){}
+    }
   }catch(e){
     const msg=e.message||"Spin failed";
     if($("spinResult")) $("spinResult").textContent="Error: "+msg;
@@ -5192,6 +5253,7 @@ async function loadOwnedPets() {
     // Backend also auto-recovers on this call
     const data = await api("/api/pets/owned");
     const pets = data.pets || [];
+    window._ownedList = pets;
     window._ownedMap = {};
     pets.forEach(p => {
       window._ownedMap[p.id] = p;
@@ -5378,46 +5440,151 @@ async function buyPetFood(item, qty) {
   }
 }
 
-async function loadOutpost() {
+async function fillOutpostPetSelect() {
+  const sel = $("outpostPetSelect");
+  if (!sel) return;
   try {
-    const data = await api("/api/pets/outpost");
-    const o = data.outpost || {};
-    if ($("outpostLv")) $("outpostLv").textContent = o.level ?? 1;
-    if ($("outpostWins")) $("outpostWins").textContent = o.wins ?? 0;
-    if ($("outpostLosses")) $("outpostLosses").textContent = o.losses ?? 0;
+    let pets = [];
+    if (window._ownedList && window._ownedList.length) {
+      pets = window._ownedList;
+    } else {
+      const data = await api("/api/pets/owned");
+      pets = data.pets || data.owned || data.items || [];
+      window._ownedList = pets;
+      window._ownedMap = window._ownedMap || {};
+      pets.forEach(function (p) {
+        if (p && p.id != null) {
+          window._ownedMap[p.id] = p;
+          window._ownedMap[String(p.id)] = p;
+        }
+      });
+    }
+    if (!pets.length) {
+      sel.innerHTML = '<option value="">No pets — buy or hatch first</option>';
+      if ($("outpostPetId")) $("outpostPetId").value = "";
+      return;
+    }
+    sel.innerHTML =
+      '<option value="">Choose a pet…</option>' +
+      pets
+        .map(function (p) {
+          const id = p.id;
+          const name = p.name || "Pet";
+          const lv = p.level || 1;
+          const el = p.element || "";
+          const en = p.energy != null ? " · EN " + p.energy : "";
+          return (
+            '<option value="' +
+            id +
+            '">#' +
+            id +
+            " · " +
+            name +
+            " Lv" +
+            lv +
+            (el ? " · " + el : "") +
+            en +
+            "</option>"
+          );
+        })
+        .join("");
+    sel.onchange = function () {
+      if ($("outpostPetId")) $("outpostPetId").value = sel.value || "";
+    };
   } catch (e) {
-    console.log("Outpost:", e);
+    sel.innerHTML = '<option value="">Failed to load pets</option>';
   }
 }
 
+async function loadOutpost() {
+  try {
+    const data = await api("/api/pets/outpost");
+    const o = data.outpost || data || {};
+    if ($("outpostLv")) $("outpostLv").textContent = o.level ?? o.outpostLevel ?? 1;
+    if ($("outpostWins")) $("outpostWins").textContent = o.wins ?? 0;
+    if ($("outpostLosses")) $("outpostLosses").textContent = o.losses ?? 0;
+    if ($("outpostTrophies")) $("outpostTrophies").textContent = o.trophies ?? o.trophy ?? 0;
+    if ($("outpostShield")) {
+      const sh = o.shieldUntil || o.shield_until || o.shield;
+      if (sh && Number(sh) > Date.now()) {
+        const left = Math.max(0, Math.floor((Number(sh) - Date.now()) / 60000));
+        $("outpostShield").textContent = left > 0 ? left + "m left" : "Active";
+      } else {
+        $("outpostShield").textContent = sh ? "Active" : "None";
+      }
+    }
+    if ($("outpostCd")) {
+      const cd = o.cooldownUntil || o.cooldown_until || o.nextAttackAt;
+      if (cd && Number(cd) > Date.now()) {
+        const left = Math.max(0, Math.floor((Number(cd) - Date.now()) / 1000));
+        const m = Math.floor(left / 60);
+        const s = left % 60;
+        $("outpostCd").textContent = m + ":" + String(s).padStart(2, "0");
+      } else {
+        $("outpostCd").textContent = "Ready";
+      }
+    }
+  } catch (e) {
+    console.log("Outpost:", e);
+  }
+  fillOutpostPetSelect().catch(function () {});
+}
+
 async function startOutpostWar() {
-  const id = Number($("outpostPetId") && $("outpostPetId").value);
+  const sel = $("outpostPetSelect");
+  let id = Number(sel && sel.value);
+  if (!id) id = Number($("outpostPetId") && $("outpostPetId").value);
   if (!id) {
-    showToast("Enter a pet ID from My Pets", true);
+    showToast("Select a pet from the list", true);
     return;
   }
+  const btn = $("outpostWarBtn");
   try {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "⚔️ RAIDING…";
+    }
+    if ($("outpostResult")) $("outpostResult").textContent = "Battling…";
     showToast("Outpost war starting...");
-    const data = await api("/api/pets/outpost-war", {
-      method: "POST",
-      body: JSON.stringify({ ownedPetId: id })
-    });
-    if ($("outpostResult")) {
-      $("outpostResult").textContent =
-        (data.result === "WIN" ? "🏆 " : "💀 ") +
-        (data.message || data.result) +
-        (data.skillUsed ? " · " + data.skillUsed : "");
+    let data;
+    try {
+      data = await api("/api/pets/outpost-war", {
+        method: "POST",
+        body: JSON.stringify({ ownedPetId: id, petId: id })
+      });
+    } catch (e1) {
+      // alternate route some backends use
+      data = await api("/api/outpost/war", {
+        method: "POST",
+        body: JSON.stringify({ ownedPetId: id, petId: id })
+      });
     }
-    showToast(data.message || data.result);
+    const won = String(data.result || data.outcome || "").toUpperCase() === "WIN";
+    const line =
+      (won ? "🏆 WIN · " : "💀 LOSE · ") +
+      (data.message || data.result || "") +
+      (data.skillUsed ? " · Skill: " + data.skillUsed : "") +
+      (data.trophyDelta != null ? " · Trophy " + (data.trophyDelta >= 0 ? "+" : "") + data.trophyDelta : "");
+    if ($("outpostResult")) $("outpostResult").textContent = line;
+    showToast(data.message || data.result || (won ? "Victory!" : "Defeat"));
     if (data.outpost) {
-      if ($("outpostLv")) $("outpostLv").textContent = data.outpost.level;
-      if ($("outpostWins")) $("outpostWins").textContent = data.outpost.wins;
-      if ($("outpostLosses")) $("outpostLosses").textContent = data.outpost.losses;
+      if ($("outpostLv")) $("outpostLv").textContent = data.outpost.level ?? data.outpost.outpostLevel ?? 1;
+      if ($("outpostWins")) $("outpostWins").textContent = data.outpost.wins ?? 0;
+      if ($("outpostLosses")) $("outpostLosses").textContent = data.outpost.losses ?? 0;
+      if ($("outpostTrophies")) $("outpostTrophies").textContent = data.outpost.trophies ?? data.outpost.trophy ?? 0;
     }
+    await loadOutpost();
     await refreshWallet();
-    loadOwnedPets().catch(() => {});
+    loadOwnedPets().catch(function () {});
   } catch (e) {
-    showToast(e.message || "Outpost war failed", true);
+    const msg = (e && e.message) || "Outpost war failed";
+    if ($("outpostResult")) $("outpostResult").textContent = "Error: " + msg;
+    showToast(msg, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⚔️ START OUTPOST WAR";
+    }
   }
 }
 
