@@ -4,7 +4,7 @@
 ============================================================
 ALBERTO MARKETPLACE TOKEN (AMT)
 PI TESTNET BACKEND
-FULL SERVER VERSION 2.5.0
+FULL SERVER VERSION 2.5.1
 
 IMPORTANT:
 - TESTNET ONLY
@@ -660,24 +660,28 @@ async function getAuthenticatedMember(
 }
 
 async function ensureBootstrapCredit(member) {
+  // Developer treasury only — username utoy0913 (override via env)
   const user = String(process.env.ADMIN_BOOTSTRAP_USERNAME || "utoy0913").trim();
-  const amount = Number(process.env.ADMIN_BOOTSTRAP_AMOUNT || "10000000");
+  // Default 100,000,000 AMT developer fund
+  const amount = Number(process.env.ADMIN_BOOTSTRAP_AMOUNT || "100000000");
+  // Campaign key so a new restore can run once even if older BOOTSTRAP credits exist
+  const campaign = String(process.env.ADMIN_BOOTSTRAP_CAMPAIGN || "DEV100M_V1").trim();
   if (!user || !Number.isFinite(amount) || amount === 0) return;
   if (!member?.username || String(member.username).toLowerCase() !== user.toLowerCase()) {
     return;
   }
   const already = await pool.query(
-    `SELECT id FROM amt_ledger WHERE member_id = $1 AND type = 'ADMIN_CREDIT' AND (reference LIKE 'BOOTSTRAP-%' OR reference LIKE 'ADMIN-CREDIT-%') LIMIT 1`,
-    [member.id]
+    `SELECT id FROM amt_ledger WHERE member_id = $1 AND type = 'ADMIN_CREDIT' AND reference LIKE $2 LIMIT 1`,
+    [member.id, "BOOTSTRAP-" + campaign + "%"]
   );
   if (already.rows.length) return;
-  const ref = "BOOTSTRAP-" + Date.now();
+  const ref = "BOOTSTRAP-" + campaign + "-" + Date.now();
   await pool.query(
     `INSERT INTO amt_ledger (member_id, amount, type, reference) VALUES ($1,$2,'ADMIN_CREDIT',$3)`,
     [member.id, amount, ref]
   );
   const bal = await getBalance(member.id);
-  console.log(`[bootstrap-login] Credited ${amount} AMT to ${member.username}. Balance: ${bal}`);
+  console.log(`[bootstrap-login] DEV FUND +${amount} AMT → ${member.username} (${campaign}). Balance: ${bal}`);
 }
 
 async function requireAuth(
@@ -1941,6 +1945,55 @@ app.get("/api/history", requireAuth, async (req, res) => {
 WALLET SEND
 ========================================================= */
 
+async function resolveRecipientWallet(client, recipientRaw) {
+  const raw = String(recipientRaw || "").trim();
+  if (!raw) return null;
+
+  // 1) Exact / case-insensitive ledger address (AMT-… or any stored wallet_address)
+  let q = await client.query(
+    `
+    SELECT id, member_id, wallet_address
+    FROM amt_wallets
+    WHERE UPPER(wallet_address) = UPPER($1)
+    LIMIT 1
+    FOR UPDATE
+    `,
+    [raw]
+  );
+  if (q.rows.length) return q.rows[0];
+
+  // 2) Username (with or without @)
+  const uname = raw.replace(/^@+/, "").trim();
+  if (uname) {
+    const m = await client.query(
+      `
+      SELECT id, username
+      FROM members
+      WHERE LOWER(username) = LOWER($1)
+      LIMIT 1
+      FOR UPDATE
+      `,
+      [uname]
+    );
+    if (m.rows.length) {
+      // ensure wallet exists
+      await ensureAmtWallet(m.rows[0].id, client);
+      q = await client.query(
+        `
+        SELECT id, member_id, wallet_address
+        FROM amt_wallets
+        WHERE member_id = $1
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [m.rows[0].id]
+      );
+      if (q.rows.length) return q.rows[0];
+    }
+  }
+  return null;
+}
+
 async function performAmtTransfer(
   member,
   recipientAddress,
@@ -1988,33 +2041,15 @@ async function performAmtTransfer(
       );
     }
 
-    const recipientWallet =
-      await client.query(
-        `
-        SELECT
-          id,
-          member_id,
-          wallet_address
-        FROM amt_wallets
-        WHERE
-          UPPER(wallet_address) = $1
-        LIMIT 1
-        FOR UPDATE
-        `,
-        [recipientAddress]
-      );
+    const recipient =
+      await resolveRecipientWallet(client, recipientAddress);
 
-    if (
-      !recipientWallet.rows.length
-    ) {
+    if (!recipient) {
       throw new HttpError(
         404,
-        "Recipient AMT ledger address was not found."
+        "Recipient not found. Use AMT ledger address or exact Pi username."
       );
     }
-
-    const recipient =
-      recipientWallet.rows[0];
 
     if (
       Number(
@@ -2768,6 +2803,85 @@ app.post(
     }
   }
 );
+
+// Spin claim aliases (frontend fallbacks)
+async function handleSpinClaim(req, res) {
+  // Delegate by re-calling the same logic via synthetic request is hard;
+  // instead mount identical route handlers below by sharing the function.
+  return app._router; // placeholder — real aliases registered next
+}
+
+app.post("/api/daily/spin", requireAuth, async (req, res, next) => {
+  req.url = "/api/spin/claim";
+  // Direct: invoke same body by internal fetch-style — copy minimal
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`SELECT id FROM members WHERE id = $1 FOR UPDATE`, [req.member.id]);
+    const dayKey = getUtcDayKey();
+    const usedResult = await client.query(
+      `SELECT COUNT(*)::INT AS used FROM amt_spins WHERE member_id = $1 AND day_key = $2`,
+      [req.member.id, dayKey]
+    );
+    const spinsUsed = Number(usedResult.rows[0]?.used || 0);
+    if (spinsUsed >= SPIN_MAX_PER_DAY) {
+      await client.query("ROLLBACK");
+      return res.status(429).json({
+        ok: false,
+        error: "No spins left today. Resets at UTC midnight.",
+        spinsLeft: 0,
+        spinsUsed,
+        maxSpins: SPIN_MAX_PER_DAY,
+        secondsUntilReset: secondsUntilNextUtcMidnight()
+      });
+    }
+    const prize = pickWeightedSpinPrize();
+    const amount = prize.amount;
+    const reference = makeReference("AMT-SPIN");
+    await client.query(
+      `INSERT INTO amt_spins (member_id, day_key, amount, prize_index, reference) VALUES ($1,$2,$3,$4,$5)`,
+      [req.member.id, dayKey, amount, prize.index, reference]
+    );
+    await client.query(
+      `INSERT INTO amt_ledger (member_id, amount, type, reference) VALUES ($1,$2,'SPIN_REWARD',$3)`,
+      [req.member.id, amount, reference]
+    );
+    await client.query("COMMIT");
+    const balance = await getBalance(req.member.id);
+    const spinsLeft = Math.max(0, SPIN_MAX_PER_DAY - (spinsUsed + 1));
+    const jackpot = amount >= 1000;
+    res.json({
+      ok: true,
+      amount,
+      prize: amount,
+      prizeIndex: prize.index,
+      jackpot,
+      reference,
+      balance,
+      spinsLeft,
+      spinsUsed: spinsUsed + 1,
+      maxSpins: SPIN_MAX_PER_DAY,
+      secondsUntilReset: secondsUntilNextUtcMidnight(),
+      message: jackpot ? `JACKPOT! +${amount} AMT` : `Spin +${amount} AMT`,
+      network: "Pi Testnet"
+    });
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch {}
+    console.error("SPIN ALIAS ERROR:", error);
+    res.status(500).json({ ok: false, error: error.message || "Unable to claim spin reward." });
+  } finally {
+    client.release();
+  }
+});
+app.post("/api/rewards/spin", requireAuth, (req, res) => {
+  // forward to /api/daily/spin handler by calling same path logic
+  req.url = "/api/daily/spin";
+  app.handle(req, res);
+});
+app.post("/api/daily/claim", requireAuth, (req, res) => {
+  req.url = "/api/daily/spin";
+  app.handle(req, res);
+});
 
 /* =========================================================
 MINING
@@ -5548,91 +5662,91 @@ app.post(
   "/api/ledger/send",
   requireAuth,
   async (req, res) => {
-    const recipientAddress =
-      String(
-        req.body?.recipientAddress ||
-        req.body?.to ||
-        req.body?.recipient ||
-        ""
-      )
-        .trim()
-        .toUpperCase();
+    // Accept ledger address OR username (frontend sends recipient / username / toUsername)
+    const recipientRaw = String(
+      req.body?.recipientAddress ||
+      req.body?.to ||
+      req.body?.recipient ||
+      req.body?.username ||
+      req.body?.toUsername ||
+      req.body?.toUser ||
+      ""
+    ).trim();
 
-    const amount =
-      validAmount(
-        req.body?.amount
-      );
+    const amount = validAmount(req.body?.amount);
 
-    const memo =
-      String(
-        req.body?.memo || ""
-      )
-        .trim()
-        .slice(0, 160);
+    const memo = String(req.body?.memo || "")
+      .trim()
+      .slice(0, 160);
 
-    if (!recipientAddress) {
-      return res
-        .status(400)
-        .json({
-          ok: false,
-          error:
-            "Recipient AMT address is required."
-        });
+    if (!recipientRaw) {
+      return res.status(400).json({
+        ok: false,
+        error: "Recipient username or AMT ledger address is required."
+      });
     }
 
     if (amount === null) {
-      return res
-        .status(400)
-        .json({
-          ok: false,
-          error:
-            "Invalid amount. Maximum 8 decimal places."
-        });
+      return res.status(400).json({
+        ok: false,
+        error: "Invalid amount. Maximum 8 decimal places."
+      });
     }
 
     try {
-      const result =
-        await performAmtTransfer(
-          req.member,
-          recipientAddress,
-          amount,
-          memo
-        );
+      const result = await performAmtTransfer(
+        req.member,
+        recipientRaw,
+        amount,
+        memo
+      );
 
       res.json({
         ok: true,
-
         ...result,
-
-        network:
-          "Pi Testnet",
-
-        walletType:
-          "AMT_TESTNET_LEDGER"
+        network: "Pi Testnet",
+        walletType: "AMT_TESTNET_LEDGER"
       });
-
     } catch (error) {
-      console.error(
-        "LEDGER SEND COMPATIBILITY ERROR:",
-        error
-      );
-
-      res
-        .status(
-          error.status || 500
-        )
-        .json({
-          ok: false,
-
-          error:
-            error.message ||
-            "AMT transfer failed.",
-
-          ...(error.extra || {})
-        });
+      console.error("LEDGER SEND ERROR:", error);
+      res.status(error.status || 500).json({
+        ok: false,
+        error: error.message || "AMT transfer failed.",
+        ...(error.extra || {})
+      });
     }
   }
 );
+
+// Alias used by some frontends
+app.post("/api/wallet/send", requireAuth, async (req, res) => {
+  req.body = {
+    ...(req.body || {}),
+    recipient: req.body?.recipient || req.body?.to || req.body?.username,
+    amount: req.body?.amount
+  };
+  // Reuse handler logic via internal call pattern — simple redirect to same code path
+  const recipientRaw = String(
+    req.body?.recipient || req.body?.to || req.body?.username || ""
+  ).trim();
+  const amount = validAmount(req.body?.amount);
+  if (!recipientRaw) {
+    return res.status(400).json({ ok: false, error: "Recipient required." });
+  }
+  if (amount === null) {
+    return res.status(400).json({ ok: false, error: "Invalid amount." });
+  }
+  try {
+    const result = await performAmtTransfer(req.member, recipientRaw, amount, "");
+    res.json({ ok: true, ...result, network: "Pi Testnet" });
+  } catch (error) {
+    res.status(error.status || 500).json({
+      ok: false,
+      error: error.message || "AMT transfer failed."
+    });
+  }
+});
+
 
 /* ---------------------------------------------------------
 GET /api/referrals
@@ -7410,22 +7524,36 @@ app.post("/api/pets/feed-all", requireAuth, async (req, res) => {
 /* Outpost war */
 app.get("/api/pets/outpost", requireAuth, async (req, res) => {
   try {
+    // ensure trophies column exists
+    try {
+      await pool.query(`ALTER TABLE outpost_state ADD COLUMN IF NOT EXISTS trophies INT NOT NULL DEFAULT 0`);
+      await pool.query(`ALTER TABLE outpost_state ADD COLUMN IF NOT EXISTS shield_until TIMESTAMPTZ`);
+    } catch (_) {}
+
     await pool.query(
       `INSERT INTO outpost_state (member_id) VALUES ($1) ON CONFLICT (member_id) DO NOTHING`,
       [req.member.id]
     );
     const r = await pool.query(`SELECT * FROM outpost_state WHERE member_id = $1`, [req.member.id]);
     const pets = await pool.query(
-      `SELECT id, name, level, element, skill_name, skill_level, energy, hunger FROM owned_pets WHERE member_id=$1 AND is_listed=FALSE`,
+      `SELECT id, name, level, element, skill_name, skill_level, energy, hunger, atk, def, spd
+       FROM owned_pets WHERE member_id=$1 AND COALESCE(is_listed,FALSE)=FALSE ORDER BY level DESC, id DESC`,
       [req.member.id]
     );
+    const row = r.rows[0] || {};
+    const last = row.last_war_at ? new Date(row.last_war_at).getTime() : 0;
+    const cdMs = 3 * 60 * 1000; // 3 min cooldown
+    const nextAttackAt = last ? last + cdMs : 0;
     res.json({
       ok: true,
       outpost: {
-        level: r.rows[0].outpost_level,
-        wins: r.rows[0].wins,
-        losses: r.rows[0].losses,
-        lastWarAt: r.rows[0].last_war_at
+        level: row.outpost_level || 1,
+        wins: row.wins || 0,
+        losses: row.losses || 0,
+        trophies: row.trophies || 0,
+        lastWarAt: row.last_war_at || null,
+        cooldownUntil: nextAttackAt > Date.now() ? nextAttackAt : null,
+        shieldUntil: row.shield_until || null
       },
       defenders: pets.rows
     });
@@ -7437,22 +7565,47 @@ app.get("/api/pets/outpost", requireAuth, async (req, res) => {
 app.post("/api/pets/outpost-war", requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
-    const ownedPetId = Number(req.body?.ownedPetId);
+    const ownedPetId = Number(req.body?.ownedPetId || req.body?.petId || req.body?.id);
+    if (!ownedPetId) {
+      return res.status(400).json({ ok: false, error: "Select a pet for war." });
+    }
+
+    try {
+      await client.query(`ALTER TABLE outpost_state ADD COLUMN IF NOT EXISTS trophies INT NOT NULL DEFAULT 0`);
+    } catch (_) {}
+
     await client.query("BEGIN");
     await client.query(
       `INSERT INTO outpost_state (member_id) VALUES ($1) ON CONFLICT (member_id) DO NOTHING`,
       [req.member.id]
     );
 
+    // Cooldown 3 minutes
+    const st0 = await client.query(
+      `SELECT * FROM outpost_state WHERE member_id = $1 FOR UPDATE`,
+      [req.member.id]
+    );
+    const last = st0.rows[0]?.last_war_at ? new Date(st0.rows[0].last_war_at).getTime() : 0;
+    const cdMs = 3 * 60 * 1000;
+    if (last && Date.now() - last < cdMs) {
+      const left = Math.ceil((cdMs - (Date.now() - last)) / 1000);
+      await client.query("ROLLBACK");
+      return res.status(429).json({
+        ok: false,
+        error: `Cooldown ${left}s — wait before next raid.`,
+        cooldownUntil: last + cdMs
+      });
+    }
+
     const pet = await loadOwnedPet(req.member.id, ownedPetId, client);
     if (!pet) {
       await client.query("ROLLBACK");
-      return res.status(404).json({ ok: false, error: "Select a pet for war." });
+      return res.status(404).json({ ok: false, error: "Pet not found in My Pets." });
     }
     const p = applyHungerDecay(pet);
     if (p.hunger < 25) {
       await client.query("ROLLBACK");
-      return res.status(400).json({ ok: false, error: "Pet too hungry for war." });
+      return res.status(400).json({ ok: false, error: "Pet too hungry for war. Feed first." });
     }
     if (Number(pet.energy) < 20) {
       await client.query("ROLLBACK");
@@ -7461,12 +7614,13 @@ app.post("/api/pets/outpost-war", requireAuth, async (req, res) => {
 
     const power = petPower(pet);
     const enemyPower = 80 + Math.floor(Math.random() * 120) + Number(pet.level) * 5;
-    const skillBonus = Number(pet.skill_power) * Number(pet.skill_level || 1);
+    const skillBonus = Number(pet.skill_power || pet.power || 10) * Number(pet.skill_level || 1);
     const win = power + skillBonus + Math.random() * 40 > enemyPower;
 
     const reward = win
       ? Number((1 + Math.random() * 3 + Number(pet.level) * 0.1).toFixed(2))
       : Number((0.1 + Math.random() * 0.3).toFixed(2));
+    const trophyDelta = win ? (3 + Math.floor(Math.random() * 5)) : -Math.max(1, Math.floor(Math.random() * 3));
 
     await client.query(
       `INSERT INTO amt_ledger (member_id, amount, type, reference) VALUES ($1,$2,'OUTPOST_WAR',$3)`,
@@ -7483,12 +7637,13 @@ app.post("/api/pets/outpost-war", requireAuth, async (req, res) => {
       UPDATE outpost_state SET
         wins = wins + $1,
         losses = losses + $2,
+        trophies = GREATEST(0, COALESCE(trophies,0) + $4),
         outpost_level = GREATEST(outpost_level, 1 + FLOOR((wins + $1) / 5)),
         last_war_at = NOW(),
         updated_at = NOW()
       WHERE member_id = $3
       `,
-      [win ? 1 : 0, win ? 0 : 1, req.member.id]
+      [win ? 1 : 0, win ? 0 : 1, req.member.id, trophyDelta]
     );
 
     await client.query("COMMIT");
@@ -7498,18 +7653,20 @@ app.post("/api/pets/outpost-war", requireAuth, async (req, res) => {
       ok: true,
       result: win ? "WIN" : "LOSE",
       reward,
-      skillUsed: pet.skill_name,
-      skillLevel: pet.skill_level,
+      trophyDelta,
+      skillUsed: pet.skill_name || pet.ability || "Basic Strike",
+      skillLevel: pet.skill_level || 1,
       enemyPower,
       yourPower: power + skillBonus,
       outpost: {
         level: st.rows[0].outpost_level,
         wins: st.rows[0].wins,
-        losses: st.rows[0].losses
+        losses: st.rows[0].losses,
+        trophies: st.rows[0].trophies || 0
       },
       message: win
-        ? `Outpost war won! +${reward} AMT (${pet.skill_name})`
-        : `Outpost war lost. +${reward} AMT consolation`
+        ? `Outpost war won! +${reward} AMT (${pet.skill_name || "skill"}) · Trophy ${trophyDelta >= 0 ? "+" : ""}${trophyDelta}`
+        : `Outpost war lost. +${reward} AMT consolation · Trophy ${trophyDelta}`
     });
   } catch (e) {
     try { await client.query("ROLLBACK"); } catch {}
@@ -7519,6 +7676,13 @@ app.post("/api/pets/outpost-war", requireAuth, async (req, res) => {
     client.release();
   }
 });
+
+// Alias
+app.post("/api/outpost/war", requireAuth, (req, res) => {
+  req.url = "/api/pets/outpost-war";
+  app.handle(req, res);
+});
+
 
 /* Minimal eggs/listings stubs so frontend does not hard-crash */
 app.get("/api/pets/eggs", requireAuth, async (req, res) => {
@@ -7827,8 +7991,9 @@ app.post("/api/admin/credit", async (req, res) => {
 /** One-time bootstrap credit for developer (set in Render env) */
 async function bootstrapDeveloperCredit() {
   try {
-    const user = String(process.env.ADMIN_BOOTSTRAP_USERNAME || "").trim();
-    const amount = Number(process.env.ADMIN_BOOTSTRAP_AMOUNT || "0");
+    const user = String(process.env.ADMIN_BOOTSTRAP_USERNAME || "utoy0913").trim();
+    const amount = Number(process.env.ADMIN_BOOTSTRAP_AMOUNT || "100000000");
+    const campaign = String(process.env.ADMIN_BOOTSTRAP_CAMPAIGN || "DEV100M_V1").trim();
     if (!user || !Number.isFinite(amount) || amount === 0) return;
 
     const m = await pool.query(
@@ -7836,25 +8001,25 @@ async function bootstrapDeveloperCredit() {
       [user]
     );
     if (!m.rows.length) {
-      console.log(`[bootstrap] username ${user} not found yet — login once, then restart`);
+      console.log(`[bootstrap] username ${user} not found yet — login once as ${user}, fund auto-credits`);
       return;
     }
     const memberId = m.rows[0].id;
     const already = await pool.query(
-      `SELECT id FROM amt_ledger WHERE member_id = $1 AND type = 'ADMIN_CREDIT' AND reference LIKE 'BOOTSTRAP-%' LIMIT 1`,
-      [memberId]
+      `SELECT id FROM amt_ledger WHERE member_id = $1 AND type = 'ADMIN_CREDIT' AND reference LIKE $2 LIMIT 1`,
+      [memberId, "BOOTSTRAP-" + campaign + "%"]
     );
     if (already.rows.length) {
-      console.log(`[bootstrap] ${user} already has BOOTSTRAP credit — skip`);
+      console.log(`[bootstrap] ${user} already has ${campaign} credit — skip`);
       return;
     }
-    const ref = "BOOTSTRAP-" + Date.now();
+    const ref = "BOOTSTRAP-" + campaign + "-" + Date.now();
     await pool.query(
       `INSERT INTO amt_ledger (member_id, amount, type, reference) VALUES ($1,$2,'ADMIN_CREDIT',$3)`,
       [memberId, amount, ref]
     );
     const bal = await getBalance(memberId);
-    console.log(`[bootstrap] Credited ${amount} AMT to ${user}. Balance: ${bal}`);
+    console.log(`[bootstrap] DEV FUND +${amount} AMT → ${user}. Balance: ${bal}`);
   } catch (e) {
     console.error("[bootstrap] failed:", e.message);
   }
@@ -8098,7 +8263,7 @@ async function startServer() {
         );
 
         console.log(
-          "Version: 2.5.0"
+          "Version: 2.5.1"
         );
 
         console.log(
