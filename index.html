@@ -3193,29 +3193,47 @@ function pickSpinPrize(){
   return{index:0,amount:SPIN_PRIZES[0]};
 }
 
+function secondsToNextUtcMidnight(){
+  const now=new Date();
+  const next=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,0,0,0,0);
+  return Math.max(0,Math.ceil((next-now.getTime())/1000));
+}
+
 function animateSpinTo(index){
   return new Promise(resolve=>{
     const wheel=$("spinWheel");
     if(!wheel){resolve();return;}
     const seg=45;
-    // Segment i is centered at i*45° clockwise from top (matches labels + conic-gradient from -22.5°)
-    const targetCenter=((Number(index)||0)*seg)%360;
-    // CSS rotate is clockwise; bring targetCenter under top pointer
+    index=((Number(index)||0)%SPIN_PRIZES.length+SPIN_PRIZES.length)%SPIN_PRIZES.length;
+    // conic-gradient(from -22.5deg): segment i occupies [i*45-22.5, i*45+22.5], center at i*45 from top CW
+    const targetCenter=index*seg;
+    // Rotate wheel CW so targetCenter moves to top (0°)
     const desiredMod=((360-targetCenter)%360+360)%360;
     const currentMod=((spinRotation%360)+360)%360;
     let delta=desiredMod-currentMod;
-    if(delta<0)delta+=360;
-    // 4 full turns + small jitter inside the segment (not past edges)
-    const jitter=(Math.random()*14)-7;
-    delta+=4*360+jitter;
+    if(delta<=0)delta+=360; // always move forward at least a bit
+    // 5 full turns for clearer spin, tiny jitter stays inside segment (±10°)
+    const jitter=(Math.random()*12)-6;
+    delta+=5*360+jitter;
     spinRotation+=delta;
+    // Normalize large numbers to keep precision (keep a few turns of history)
+    if(spinRotation>3600)spinRotation=((spinRotation%360)+360)%360+720;
     wheel.classList.add("spinning");
-    wheel.style.transition="transform 3s cubic-bezier(.12,.75,.18,1)";
+    wheel.style.transition="transform 3.2s cubic-bezier(.12,.75,.18,1)";
+    // force reflow so transition always runs
+    void wheel.offsetWidth;
     wheel.style.transform="rotate("+spinRotation+"deg)";
     setTimeout(()=>{
       wheel.classList.remove("spinning");
+      // Snap exactly to segment center (no jitter left on final frame)
+      const snapped=desiredMod+720;
+      spinRotation=snapped;
+      wheel.style.transition="none";
+      wheel.style.transform="rotate("+spinRotation+"deg)";
+      void wheel.offsetWidth;
+      wheel.style.transition="transform 3.2s cubic-bezier(.12,.75,.18,1)";
       resolve();
-    },3050);
+    },3250);
   });
 }
 
@@ -3269,21 +3287,23 @@ async function loadDailyStatus(){
         "Prizes: "+data.prizes.map(p=>p>=1000?'<b style="color:#ffd452">'+p+" JACKPOT</b>":p).join(" · ");
     }
     if(dailyResetInterval){clearInterval(dailyResetInterval);dailyResetInterval=null;}
-    if(left<=0 && data.secondsUntilReset>0){
-      let t=Number(data.secondsUntilReset);
+    if(left<=0){
+      // Always compute from device clock → next UTC midnight (ignore bad server values)
       const tick=()=>{
-        if(t<=0){
-          if($("spinResetTimer")) $("spinResetTimer").textContent="Refresh for new spins";
+        const sec=typeof secondsToNextUtcMidnight==="function"
+          ? secondsToNextUtcMidnight()
+          : Math.max(0,Number(data.secondsUntilReset)||0);
+        if(sec<=0){
+          if($("spinResetTimer")) $("spinResetTimer").textContent="Spins refreshed — pull to reload";
           loadDailyStatus();
           return;
         }
-        const h=Math.floor(t/3600);
-        const m=Math.floor((t%3600)/60);
-        const s=Math.floor(t%60);
+        const h=Math.floor(sec/3600);
+        const m=Math.floor((sec%3600)/60);
+        const s=Math.floor(sec%60);
         if($("spinResetTimer"))
           $("spinResetTimer").textContent=
             "Next spins in "+String(h).padStart(2,"0")+":"+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")+" UTC";
-        t--;
       };
       tick();
       dailyResetInterval=setInterval(tick,1000);
