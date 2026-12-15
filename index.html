@@ -66,7 +66,7 @@ label{display:block;margin:0 0 7px;font-size:11px;color:#aaa1b5}.form-group{marg
 .spin-badge{background:rgba(255,140,40,.18);border:1px solid rgba(255,180,60,.35);color:#ffd452;font-weight:900;font-size:13px;padding:8px 12px;border-radius:999px;white-space:nowrap}
 .spin-wheel-wrap{position:relative;width:min(280px,86vw);height:min(280px,86vw);margin:16px auto 12px}
 .spin-pointer{position:absolute;top:-6px;left:50%;transform:translateX(-50%);z-index:5;width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-top:22px solid #ffd452;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5))}
-.spin-wheel{width:100%;height:100%;border-radius:50%;position:relative;overflow:hidden;border:4px solid rgba(255,212,82,.55);box-shadow:0 0 28px rgba(170,80,255,.35),inset 0 0 20px rgba(0,0,0,.5);transition:transform 4.2s cubic-bezier(.12,.75,.18,1);background:conic-gradient(from -22.5deg,#ffd452 0deg 45deg,#b65cff 45deg 90deg,#5dff9a 90deg 135deg,#5eb0ff 135deg 180deg,#ff8c3a 180deg 225deg,#ff6bcb 225deg 270deg,#e8e0ff 270deg 315deg,#ff4d6a 315deg 360deg)}
+.spin-wheel{width:100%;height:100%;border-radius:50%;position:relative;overflow:hidden;border:4px solid rgba(255,212,82,.55);box-shadow:0 0 28px rgba(170,80,255,.35),inset 0 0 20px rgba(0,0,0,.5);transition:transform 3s cubic-bezier(.12,.75,.18,1);background:conic-gradient(from -22.5deg,#ffd452 0deg 45deg,#b65cff 45deg 90deg,#5dff9a 90deg 135deg,#5eb0ff 135deg 180deg,#ff8c3a 180deg 225deg,#ff6bcb 225deg 270deg,#e8e0ff 270deg 315deg,#ff4d6a 315deg 360deg)}
 .spin-wheel.spinning{pointer-events:none}
 .spin-labels{position:absolute;inset:0;border-radius:50%}
 .spin-label{position:absolute;left:50%;top:50%;width:42%;text-align:center;font-size:11px;font-weight:900;color:#120b17;transform-origin:0 0;text-shadow:0 1px 0 rgba(255,255,255,.35)}
@@ -2245,6 +2245,9 @@ Swap functionality depends on the currently available Pi Testnet liquidity and p
 <span class="icon">🔄</span>Swap
 </button>
 
+<button class="nav-btn" data-section="warSection" onclick="showSection('warSection',this)">
+<span class="icon">⚔️</span>War
+</button>
 <button class="nav-btn" onclick="showSection('profileSection',this)">
 <span class="icon">⚙️</span>Account
 </button>
@@ -2397,6 +2400,7 @@ if(id==="profileSection"){
 }
 if(id==="stakingSection")loadStaking();
 if(id==="miningSection"){loadMiningStatus();loadDailyStatus();}
+if(id==="warSection"){try{loadWarStatus();loadWarTargets();loadWarRevenge&&loadWarRevenge();loadAlliance&&loadAlliance();}catch(e){console.log(e);}}
 if(id==="marketSection")petTab(currentPetTab || "shop");
 }
 
@@ -3194,16 +3198,24 @@ function animateSpinTo(index){
     const wheel=$("spinWheel");
     if(!wheel){resolve();return;}
     const seg=45;
-    const targetMid=-22.5+index*seg+seg/2;
-    const extra=5*360+Math.random()*20-10;
-    const final=extra+(360-targetMid);
-    spinRotation+=final;
+    // Segment i is centered at i*45° clockwise from top (matches labels + conic-gradient from -22.5°)
+    const targetCenter=((Number(index)||0)*seg)%360;
+    // CSS rotate is clockwise; bring targetCenter under top pointer
+    const desiredMod=((360-targetCenter)%360+360)%360;
+    const currentMod=((spinRotation%360)+360)%360;
+    let delta=desiredMod-currentMod;
+    if(delta<0)delta+=360;
+    // 4 full turns + small jitter inside the segment (not past edges)
+    const jitter=(Math.random()*14)-7;
+    delta+=4*360+jitter;
+    spinRotation+=delta;
     wheel.classList.add("spinning");
+    wheel.style.transition="transform 3s cubic-bezier(.12,.75,.18,1)";
     wheel.style.transform="rotate("+spinRotation+"deg)";
     setTimeout(()=>{
       wheel.classList.remove("spinning");
       resolve();
-    },4300);
+    },3050);
   });
 }
 
@@ -3322,26 +3334,61 @@ async function doDailySpin(){
     }
 
     let amount=Number(data.amount||data.prize||data.reward||0);
-    let index=SPIN_PRIZES.indexOf(amount);
+    // Prefer server prizeIndex when present (exact segment)
+    let index=Number(data.prizeIndex);
+    if(!Number.isFinite(index)||index<0||index>=SPIN_PRIZES.length){
+      index=SPIN_PRIZES.indexOf(amount);
+    }
     if(index<0){
       index=SPIN_PRIZES.reduce((best,p,i)=>Math.abs(p-amount)<Math.abs(SPIN_PRIZES[best]-amount)?i:best,0);
     }
+    // Snap amount to segment prize so label matches wheel
+    amount=SPIN_PRIZES[index];
+
     await animateSpinTo(index);
+
     const jackpot=amount>=1000;
     if($("spinResult"))
       $("spinResult").textContent=jackpot?("🏆 JACKPOT +"+fmt(amount)+" AMT!"):("+"+fmt(amount)+" AMT");
     showToast(data.message||(jackpot?("JACKPOT! +"+fmt(amount)+" AMT"):("Spin +"+fmt(amount)+" AMT")));
 
-    await loadDailyStatus();
-    await refreshWallet();
-    if(typeof loadAmtHistory==="function"){
-      try{loadAmtHistory("SPIN_REWARD");}catch(_){}
+    // Instant button restore from claim response (no waiting on status API)
+    spinBusy=false;
+    const max=Number(data.maxSpins||SPIN_MAX_PER_DAY);
+    let left=data.spinsLeft!=null?Number(data.spinsLeft):null;
+    if(left==null&&data.spinsUsed!=null)left=Math.max(0,max-Number(data.spinsUsed));
+    if(btn){
+      if(left!=null&&left>0){
+        btn.disabled=false;
+        btn.textContent="🎰 SPIN NOW ("+left+"/"+max+")";
+      }else{
+        btn.disabled=true;
+        btn.textContent="✅ NO SPINS LEFT";
+      }
     }
+    if($("spinLeftBadge")&&left!=null)$("spinLeftBadge").textContent=left+" left";
+    if($("spinStatusLabel")){
+      $("spinStatusLabel").textContent=left>0
+        ?(left+" spin"+(left===1?"":"s")+" remaining today · Jackpot 1000 AMT")
+        :"All spins used · Resets daily (UTC)";
+    }
+
+    // Background refresh (wallet / history) — do not block button
+    Promise.resolve()
+      .then(function(){return loadDailyStatus();})
+      .then(function(){return refreshWallet();})
+      .then(function(){
+        if(typeof loadAmtHistory==="function"){
+          try{loadAmtHistory("SPIN_REWARD");}catch(_){}
+        }
+      })
+      .catch(function(){});
   }catch(e){
     const msg=e.message||"Spin failed";
     if($("spinResult")) $("spinResult").textContent="Error: "+msg;
     showToast(msg,true);
-    await loadDailyStatus();
+    spinBusy=false;
+    loadDailyStatus().catch(function(){});
   }finally{
     spinBusy=false;
   }
@@ -6606,6 +6653,947 @@ clearInterval(miningInterval);
 }
 );
 
+
+/* ==== WAR OUTPOST (Mainnet-style) ==== */
+function warFortEmoji(level){
+  const lv = Number(level)||1;
+  if(lv >= 20) return "🏰";
+  if(lv >= 12) return "🏯";
+  if(lv >= 7) return "🏛️";
+  if(lv >= 4) return "⛺";
+  return "🏕️";
+}
+function warHpColor(pct){
+  if(pct > 60) return "linear-gradient(90deg,#22c55e,#84cc16)";
+  if(pct > 30) return "linear-gradient(90deg,#eab308,#f59e0b)";
+  return "linear-gradient(90deg,#ef4444,#f97316)";
+}
+async function loadWarStatus(){
+  try{
+    if(!accessToken) return;
+    const d = await api("/api/war/status");
+    const o = d.outpost || {};
+    const hp = Number(o.hp)||0;
+    const maxHp = Math.max(1, Number(o.maxHp)||1);
+    const pct = Math.max(0, Math.min(100, Math.round(hp/maxHp*100)));
+    if($("warHp")) $("warHp").textContent = hp + " / " + maxHp + " (" + pct + "%)";
+    if($("warHpBar")){
+      $("warHpBar").style.width = pct + "%";
+      $("warHpBar").style.background = warHpColor(pct);
+    }
+    if($("warDef")) $("warDef").textContent = o.defense != null ? o.defense : "—";
+    if($("warTrophy")) $("warTrophy").textContent = o.trophy != null ? o.trophy : "0";
+    if($("warLevel")) $("warLevel").textContent = o.level != null ? o.level : "1";
+    if($("warLevel2")) $("warLevel2").textContent = o.level != null ? o.level : "1";
+    if($("warRankTitle")) $("warRankTitle").textContent = o.rankTitle || "Recruit";
+    if($("warMyRank")) $("warMyRank").textContent = o.myRank != null ? o.myRank : "—";
+    if($("warFortEmoji")) $("warFortEmoji").textContent = warFortEmoji(o.level);
+    if($("warUpCost")) $("warUpCost").textContent = d.upgradeCost != null ? d.upgradeCost : "0.5";
+    if($("warGold")) $("warGold").textContent = o.gold != null ? o.gold : "0";
+    if($("warElixir")) $("warElixir").textContent = o.elixir != null ? o.elixir : "0";
+    if($("warWarriors")) $("warWarriors").textContent = o.warriors != null ? o.warriors : "0";
+    if($("warArchers")) $("warArchers").textContent = o.archers != null ? o.archers : "0";
+    if($("warTanks")) $("warTanks").textContent = o.tanks != null ? o.tanks : "0";
+    if($("warArmyPower")) $("warArmyPower").textContent = o.armyPower != null ? o.armyPower : "0";
+    const hero = o.hero || {};
+    if($("warHeroLv")) $("warHeroLv").textContent = hero.level != null ? hero.level : "1";
+    if($("warHeroXp")) $("warHeroXp").textContent = hero.xp != null ? hero.xp : "0";
+    if($("warHeroXpNext")) $("warHeroXpNext").textContent = hero.xpNext != null ? hero.xpNext : "65";
+    if($("warHeroXpBar")){
+      const pct = hero.xpNext ? Math.min(100, Math.round((Number(hero.xp)||0)/hero.xpNext*100)) : 0;
+      $("warHeroXpBar").style.width = pct + "%";
+    }
+    if($("warHeroSkillLabel")) $("warHeroSkillLabel").textContent = (hero.skillIcon||"🎯") + " " + (hero.skillName||"Snipe");
+    if(hero.skillId) window._warHeroSkill = hero.skillId;
+    if($("warStreak")) $("warStreak").textContent = o.winStreak != null ? o.winStreak : "0";
+    const fort = o.fort || {};
+    if($("fortWatch")) $("fortWatch").textContent = fort.watch != null ? fort.watch : "0";
+    if($("fortBarracks")) $("fortBarracks").textContent = fort.barracks != null ? fort.barracks : "0";
+    if($("fortVault")) $("fortVault").textContent = fort.vault != null ? fort.vault : "0";
+    if($("fortWall")) $("fortWall").textContent = fort.wall != null ? fort.wall : "0";
+    if($("fortTower")) $("fortTower").textContent = fort.tower != null ? fort.tower : "0";
+    if($("warHeroUpCost")){
+      const hl = Number(hero.level)||1;
+      $("warHeroUpCost").textContent = "Upgrade cost: " + (30+hl*15) + " Gold + " + (25+hl*12) + " Elixir · or earn XP from raids";
+    }
+    ["snipe","volley","mark"].forEach(function(sk){
+      const btn = $("skillBtn" + sk.charAt(0).toUpperCase() + sk.slice(1));
+      if(!btn) return;
+      const on = (hero.skillId||"snipe") === sk;
+      btn.style.borderColor = on ? "rgba(110,231,183,.7)" : "";
+      btn.style.background = on ? "rgba(16,185,129,.25)" : "";
+    });
+    if($("warRaidCd")){
+      const left = d.raidsLeft != null ? d.raidsLeft : "?";
+      const per = d.raidsPerDay != null ? d.raidsPerDay : 12;
+      const streak = (d.outpost && d.outpost.winStreak) ? d.outpost.winStreak : 0;
+      const streakTxt = streak > 0 ? (" · 🔥 Streak " + streak) : "";
+      let shieldTxt = "";
+      if(d.shieldSeconds > 0){
+        const sh = Math.floor(d.shieldSeconds/3600);
+        const sm = Math.floor((d.shieldSeconds%3600)/60);
+        shieldTxt = " · 🛡️ Shield " + sh + "h " + sm + "m";
+      }
+      if(d.nextRaidIn > 0){
+        const sec = d.nextRaidIn;
+        const m = Math.floor(sec/60);
+        const s = sec % 60;
+        $("warRaidCd").textContent = "⏳ Cooldown " + m + "m " + s + "s · " + left + "/" + per + streakTxt + shieldTxt;
+      } else if (Number(left) <= 0) {
+        $("warRaidCd").textContent = "🛑 Daily limit " + per + streakTxt + shieldTxt;
+      } else {
+        $("warRaidCd").textContent = "✅ Raid ready · " + left + "/" + per + " left" + streakTxt + shieldTxt;
+      }
+      const shOn = d.shieldSeconds > 0;
+      if($("warShieldOnBtn")){
+        $("warShieldOnBtn").style.opacity = shOn ? "0.55" : "1";
+        $("warShieldOnBtn").textContent = shOn ? "🛡️ SHIELD ACTIVE" : "🛡️ SHIELD ON (12h)";
+      }
+      if($("warShieldOffBtn")){
+        $("warShieldOffBtn").style.borderColor = shOn ? "rgba(52,211,153,.5)" : "";
+      }
+    }
+    // Trophy board
+    const boardBox = $("warBoardList");
+    if(boardBox){
+      const board = d.board || [];
+      if(!board.length){
+        boardBox.innerHTML = '<div class="empty">No ranked outposts yet.</div>';
+      } else {
+        boardBox.innerHTML = board.map(function(b){
+          const medal = b.rank===1?"🥇":b.rank===2?"🥈":b.rank===3?"🥉":("#"+b.rank);
+          return '<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">' +
+            '<div style="width:36px;text-align:center;font-weight:900;font-size:14px">' + medal + '</div>' +
+            '<div style="flex:1;min-width:0"><div style="font-weight:800">@' + esc(b.username) + '</div>' +
+            '<div class="muted" style="font-size:11px">Lv' + b.level + ' · Def ' + b.defense + '</div></div>' +
+            '<div style="font-weight:900;color:#ffd64e">🏆 ' + b.trophy + '</div></div>';
+        }).join("");
+      }
+    }
+    const logBox = $("warLogList");
+    if(logBox){
+      const log = d.log || [];
+      if(!log.length){
+        logBox.innerHTML = '<div class="empty">No battles yet. Raid a target!</div>';
+      } else {
+        logBox.innerHTML = log.map(function(x){
+          const other = x.otherUsername || "miner";
+          const winAtk = x.result === "WIN" && x.isAttacker;
+          const winDef = x.result === "LOSS" && !x.isAttacker;
+          const res = x.isAttacker
+            ? (x.result === "WIN" ? "✅ RAID WIN" : "❌ RAID LOSS")
+            : (x.result === "WIN" ? "💥 RAIDED" : "🛡️ DEFENDED");
+          const color = (winAtk || winDef) ? "#69f0ae" : (x.isAttacker ? "#ff8a80" : "#ffd64e");
+          const loot = x.lootAmt ? (" · +" + x.lootAmt + " AMT") : "";
+          const trop = x.trophyDelta != null ? (" · 🏆" + (x.trophyDelta>=0?"+":"") + x.trophyDelta) : "";
+          const when = x.createdAt ? new Date(x.createdAt).toLocaleString() : "";
+          const arrow = x.isAttacker ? ("You → @" + other) : ("@" + other + " → you");
+          return '<div style="padding:12px 0;border-bottom:1px solid rgba(255,255,255,.06)">' +
+            '<div style="font-weight:900;color:' + color + '">' + res + '</div>' +
+            '<div style="font-size:13px;font-weight:700;margin-top:2px">' + arrow + '</div>' +
+            '<div class="muted" style="font-size:11px">Dmg ' + (x.damage||0) + loot + trop + '</div>' +
+            '<div class="muted" style="font-size:10px">' + when + '</div></div>';
+        }).join("");
+      }
+    }
+  }catch(e){
+    showToast(e.message||"War status failed", true);
+  }
+}
+async function loadWarTargets(){
+  const box = $("warTargetsList");
+  if(!box) return;
+  try{
+    box.innerHTML = '<div class="muted">Loading...</div>';
+    const d = await api("/api/war/targets");
+    const list = d.targets || [];
+    if(!list.length){
+      box.innerHTML = '<div class="empty">No one in your bracket yet. Level up or wait for ka-bracket miners.</div>';
+      return;
+    }
+    box.innerHTML = list.map(function(tg){
+      const hp = Number(tg.hp)||0;
+      const maxHp = Math.max(1, Number(tg.maxHp)||1);
+      const pct = Math.round(hp/maxHp*100);
+      const shielded = tg.shieldSeconds > 0;
+      return '<div style="padding:12px;margin-bottom:10px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)">' +
+        '<div style="font-weight:900;font-size:15px">@' + esc(tg.username||"?") + '</div>' +
+        '<div class="muted" style="font-size:11px;margin-top:4px;line-height:1.45">Lv' + tg.level +
+        ' · Def ' + tg.defense + ' · PWR ' + (tg.power!=null?tg.power:'—') +
+        '<br>🏆 ' + tg.trophy + (shielded ? (' · 🛡️ ' + Math.ceil(tg.shieldSeconds/3600) + 'h') : '') + '</div>' +
+        '<div style="margin-top:8px;height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden">' +
+        '<div style="height:100%;width:' + pct + '%;background:' + (pct>60?"#22c55e":pct>30?"#eab308":"#ef4444") + ';border-radius:999px"></div></div>' +
+        '<div class="muted" style="font-size:10px;margin-top:4px">HP ' + hp + '/' + maxHp + '</div>' +
+        '<button type="button" ' + (shielded?'disabled ':'') + 'style="margin-top:10px;width:100%;border:0;padding:12px;border-radius:12px;font-weight:900;color:' +
+        (shielded?'#aaa':'#111') + ';background:' + (shielded?'rgba(100,100,120,.4)':'linear-gradient(135deg,#b45309,#f59e0b)') +
+        '" onclick="warRaid(' + tg.memberId + ')">' + (shielded?'🛡️ SHIELDED':'⚔️ RAID') + '</button></div>';
+    }).join("");
+  }catch(e){
+    box.innerHTML = '<div class="empty">' + (e.message||"Failed") + '</div>';
+  }
+}
+async function warUpgrade(){
+  try{
+    showToast("Upgrading outpost...");
+    const d = await api("/api/war/upgrade",{method:"POST",body:"{}"});
+    showToast(d.message||"Upgraded");
+    try{ await refreshWallet(); }catch(e){}
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Upgrade failed", true); }
+}
+async function warRepair(){
+  try{
+    const d = await api("/api/war/repair",{method:"POST",body:"{}"});
+    showToast(d.message||"Repaired");
+    try{ await refreshWallet(); }catch(e){}
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Repair failed", true); }
+}
+async function warShield(action){
+  try{
+    showToast(action === "off" ? "Turning shield off..." : "Activating shield...");
+    const d = await api("/api/war/shield",{method:"POST",body:JSON.stringify({action:action||"on"})});
+    showToast(d.message||"Shield updated");
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Shield failed", true); }
+}
+async function loadAlliance(){
+  const box = $("allianceMineBox");
+  if(!box) return;
+  try{
+    const d = await api("/api/alliance/mine");
+    if(!d.alliance){
+      box.innerHTML = '<div class="empty">No alliance yet — create one or join below.</div>';
+      if($("allianceCreateBox")) $("allianceCreateBox").style.display = "block";
+      return;
+    }
+    if($("allianceCreateBox")) $("allianceCreateBox").style.display = "none";
+    const a = d.alliance;
+    const members = d.members || [];
+    let memHtml = members.slice(0,12).map(function(m){
+      return '<div class="muted" style="font-size:11px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05)">@' + esc(m.username) +
+        ' · <b style="color:#c4b5fd">' + esc(m.role) + '</b>' +
+        (m.donatedGold||m.donatedElixir ? (' · ❤️ ' + (m.donatedGold||0) + 'G/' + (m.donatedElixir||0) + 'E') : '') +
+        '</div>';
+    }).join("");
+    box.innerHTML =
+      '<div style="padding:12px;border-radius:14px;background:rgba(139,92,246,.12);border:1px solid rgba(167,139,250,.3)">' +
+      '<div style="font-weight:900;font-size:16px;color:#ddd6fe">[' + esc(a.tag) + '] ' + esc(a.name) + '</div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Hall Lv' + a.hallLevel + ' · ' + (a.memberCount||members.length) + '/' + a.maxMembers +
+      ' · Leader @' + esc(a.leaderUsername||"?") + '</div>' +
+      '<div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">' +
+      '<div class="stat"><div class="stat-label">HALL GOLD</div><div class="stat-value" style="color:#fbbf24;font-size:16px">' + a.gold + '</div></div>' +
+      '<div class="stat"><div class="stat-label">HALL ELIXIR</div><div class="stat-value" style="color:#c084fc;font-size:16px">' + a.elixir + '</div></div></div>' +
+      '<div class="muted" style="font-size:10px;margin-top:8px">' + esc(a.description||"") + '</div></div>' +
+      '<div style="margin-top:10px"><div class="muted" style="font-size:11px;font-weight:800;margin-bottom:4px">MEMBERS</div>' + memHtml + '</div>' +
+      '<div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">' +
+      '<button type="button" class="secondary" onclick="allianceDonate(50,0)">Donate 50G</button>' +
+      '<button type="button" class="secondary" onclick="allianceDonate(0,50)">Donate 50E</button></div>' +
+      '<button type="button" class="danger" style="margin-top:10px" onclick="allianceLeave()">Leave Alliance</button>';
+  }catch(e){
+    box.innerHTML = '<div class="empty">' + esc(e.message||"Failed") + '</div>';
+  }
+}
+async function allianceCreate(){
+  try{
+    const name = ($("allyName")&&$("allyName").value||"").trim();
+    const tag = ($("allyTag")&&$("allyTag").value||"").trim();
+    const description = ($("allyDesc")&&$("allyDesc").value||"").trim();
+    showToast("Creating alliance...");
+    const d = await api("/api/alliance/create",{method:"POST",body:JSON.stringify({name:name,tag:tag,description:description})});
+    showToast(d.message||"Created!");
+    await loadAlliance();
+    await allianceList();
+  }catch(e){ showToast(e.message||"Create failed", true); }
+}
+async function allianceList(){
+  const box = $("allianceListBox");
+  if(!box) return;
+  try{
+    box.innerHTML = '<div class="muted">Loading...</div>';
+    const d = await api("/api/alliance/list");
+    const list = d.alliances || [];
+    if(!list.length){
+      box.innerHTML = '<div class="empty">No open alliances yet — create the first!</div>';
+      return;
+    }
+    box.innerHTML = list.map(function(a){
+      return '<div style="display:block;padding:14px;margin:0 0 12px 0;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(167,139,250,.25);overflow:hidden">' +
+        '<div style="display:block;margin:0 0 8px 0;padding:0;font-weight:900;font-size:15px;color:#ddd6fe;word-break:break-word">[' + esc(a.tag) + '] ' + esc(a.name) + '</div>' +
+        '<div class="muted" style="display:block;margin:0 0 4px 0;font-size:12px;line-height:1.5">Hall Lv <b style="color:#fff">' + a.hallLevel + '</b></div>' +
+        '<div class="muted" style="display:block;margin:0 0 4px 0;font-size:12px;line-height:1.5">Members <b style="color:#fff">' + a.memberCount + '/' + a.maxMembers + '</b></div>' +
+        '<div class="muted" style="display:block;margin:0 0 12px 0;font-size:12px;line-height:1.5">Leader @' + esc(a.leaderUsername||"?") + '</div>' +
+        '<button type="button" style="display:block;width:100%;box-sizing:border-box;margin:0;border:0;padding:12px;border-radius:12px;font-weight:900;color:#fff;background:linear-gradient(135deg,#5b21b6,#a78bfa)" onclick="allianceJoin(' + a.id + ')">JOIN ALLIANCE</button></div>';
+    }).join("");
+  }catch(e){
+    box.innerHTML = '<div class="empty">' + esc(e.message||"Failed") + '</div>';
+  }
+}
+async function allianceJoin(id){
+  try{
+    showToast("Joining...");
+    const d = await api("/api/alliance/join",{method:"POST",body:JSON.stringify({allianceId:id})});
+    showToast(d.message||"Joined!");
+    await loadAlliance();
+    await allianceList();
+  }catch(e){ showToast(e.message||"Join failed", true); }
+}
+async function allianceLeave(){
+  if(!confirm("Leave this alliance?")) return;
+  try{
+    const d = await api("/api/alliance/leave",{method:"POST",body:"{}"});
+    showToast(d.message||"Left");
+    await loadAlliance();
+    await allianceList();
+  }catch(e){ showToast(e.message||"Leave failed", true); }
+}
+async function allianceDonate(g,e){
+  try{
+    showToast("Donating...");
+    const d = await api("/api/alliance/donate",{method:"POST",body:JSON.stringify({gold:g||0,elixir:e||0})});
+    showToast(d.message||"Donated");
+    await loadAlliance();
+    await loadWarStatus();
+  }catch(e2){ showToast(e2.message||"Donate failed", true); }
+}
+async function warFort(kind){
+  try{
+    showToast("Upgrading fort...");
+    const d = await api("/api/war/fort",{method:"POST",body:JSON.stringify({kind:kind})});
+    showToast(d.message||"Fort upgraded");
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Fort failed", true); }
+}
+async function loadWarRevenge(){
+  const box = $("warRevengeList");
+  if(!box) return;
+  try{
+    const d = await api("/api/war/revenge");
+    const list = d.revenge || [];
+    if(!list.length){
+      box.innerHTML = '<div class="empty">No one has hit you yet — or they are outside your bracket.</div>';
+      return;
+    }
+    box.innerHTML = list.map(function(tg){
+      const uname = (tg.username && String(tg.username).trim()) ? String(tg.username).trim() : ("miner#" + tg.memberId);
+      return '<div style="display:block;padding:14px;margin:0 0 12px 0;border-radius:14px;background:rgba(239,68,68,.08);border:1px solid rgba(248,113,113,.25);overflow:hidden">' +
+        '<div style="display:block;margin:0 0 8px 0;font-weight:900;font-size:16px;color:#fecaca;word-break:break-word">@' + esc(uname) + '</div>' +
+        '<div class="muted" style="display:block;margin:0 0 3px 0;font-size:12px">Level <b style="color:#fff">' + tg.level + '</b></div>' +
+        '<div class="muted" style="display:block;margin:0 0 3px 0;font-size:12px">Defense <b style="color:#fff">' + tg.defense + '</b> · Power <b style="color:#fff">' + (tg.power!=null?tg.power:"—") + '</b></div>' +
+        '<div class="muted" style="display:block;margin:0 0 12px 0;font-size:12px">Trophy <b style="color:#ffd64e">' + tg.trophy + '</b></div>' +
+        '<button type="button" style="display:block;width:100%;box-sizing:border-box;margin:0;border:0;padding:12px;border-radius:12px;font-weight:900;color:#fff;background:linear-gradient(135deg,#991b1b,#ef4444)" onclick="warRaid(' + tg.memberId + ')">💀 REVENGE</button></div>';
+    }).join("");
+  }catch(e){
+    box.innerHTML = '<div class="empty">' + esc(e.message||"Failed") + '</div>';
+  }
+}
+async function warHeroUpgrade(){
+  try{
+    showToast("Upgrading hero...");
+    const d = await api("/api/war/hero/upgrade",{method:"POST",body:"{}"});
+    showToast(d.message||"Hero upgraded");
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Hero upgrade failed", true); }
+}
+async function warSetSkill(skill){
+  try{
+    window._warHeroSkill = skill;
+    const d = await api("/api/war/hero/skill",{method:"POST",body:JSON.stringify({skill:skill})});
+    showToast(d.message||("Skill: "+skill));
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Skill failed", true); }
+}
+async function warCollect(){
+  try{
+    showToast("Collecting...");
+    const d = await api("/api/war/collect",{method:"POST",body:"{}"});
+    showToast(d.message||"Collected");
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Collect failed", true); }
+}
+async function warTrain(unit){
+  try{
+    showToast("Training...");
+    const d = await api("/api/war/train",{method:"POST",body:JSON.stringify({unit:unit,qty:1})});
+    showToast(d.message||"Trained");
+    await loadWarStatus();
+  }catch(e){ showToast(e.message||"Train failed", true); }
+}
+function showWarRaidResult(d){
+  const box = $("warRaidResult");
+  if(!box) return;
+  const win = d.result === "WIN";
+  box.style.display = "block";
+  box.style.borderColor = win ? "rgba(105,240,174,.45)" : "rgba(255,138,128,.4)";
+  box.innerHTML =
+    '<div style="text-align:center;padding:8px 0">' +
+    '<div style="font-size:42px">' + (win ? "🏆" : "💥") + '</div>' +
+    '<div style="font-size:20px;font-weight:900;margin-top:6px;color:' + (win?"#69f0ae":"#ff8a80") + '">' + (win?"VICTORY":"DEFEAT") + '</div>' +
+    '<div class="muted" style="margin-top:6px">vs @' + esc(d.targetUsername||"miner") + '</div>' +
+    (d.skillUsed ? ('<div style="margin-top:6px;font-size:12px;font-weight:800;color:#6ee7b7">' + (d.skillIcon||"") + " " + d.skillUsed + " · Hero Lv" + (d.heroLevel||1) + '</div>') : '') +
+    (d.winStreak > 0 ? ('<div style="margin-top:4px;font-size:12px;font-weight:900;color:#fbbf24">🔥 Win streak ' + d.winStreak + '</div>') : '') +
+    '<div style="margin-top:12px;display:flex;justify-content:center;gap:18px;flex-wrap:wrap">' +
+    '<div><div class="muted" style="font-size:10px">DAMAGE</div><div style="font-weight:900;font-size:18px">' + (d.damage||0) + '</div></div>' +
+    '<div><div class="muted" style="font-size:10px">LOOT</div><div style="font-weight:900;font-size:18px;color:#ffd64e">' + (d.lootAmt||0) + ' AMT</div></div>' +
+    '<div><div class="muted" style="font-size:10px">GOLD</div><div style="font-weight:900;font-size:18px;color:#fbbf24">+' + (d.goldLoot||0) + '</div></div>' +
+    '<div><div class="muted" style="font-size:10px">ELIXIR</div><div style="font-weight:900;font-size:18px;color:#c084fc">+' + (d.elixirLoot||0) + '</div></div>' +
+    '<div><div class="muted" style="font-size:10px">TROPHY</div><div style="font-weight:900;font-size:18px">' + ((d.trophyDelta>=0?"+":"")+(d.trophyDelta||0)) + '</div></div>' +
+    '</div>' +
+    '<button type="button" class="secondary" style="margin-top:14px;width:100%" onclick="document.getElementById(\'warRaidResult\').style.display=\'none\'">Close</button>' +
+    '</div>';
+  try{ box.scrollIntoView({behavior:"smooth",block:"nearest"}); }catch(e){}
+}
+let _warSearchTargetId = null;
+async function warSearch(){
+  const box = $("warSearchPreview");
+  if(!box) return;
+  try{
+    box.style.display = "block";
+    box.innerHTML = '<div class="muted">Searching bracket...</div>';
+    const d = await api("/api/war/search",{method:"POST",body:"{}"});
+    if(!d.found || !d.target){
+      _warSearchTargetId = null;
+      box.innerHTML = '<div class="empty">' + esc(d.message||"No base found. Try again.") + '</div>';
+      return;
+    }
+    const tg = d.target;
+    _warSearchTargetId = tg.memberId;
+    const fort = tg.fort || {};
+    const pct = Math.round((Number(tg.hp)||0)/Math.max(1,Number(tg.maxHp)||1)*100);
+    box.innerHTML =
+      '<div style="font-weight:900;font-size:16px;color:#fbbf24">🎯 FOUND BASE</div>' +
+      '<div style="font-weight:900;font-size:18px;margin-top:6px">@' + esc(tg.username||"?") + '</div>' +
+      '<div class="muted" style="font-size:12px;margin-top:6px;line-height:1.5">' +
+      'Lv' + tg.level + ' · Def ' + tg.defense + ' · PWR ' + (tg.power!=null?tg.power:"—") +
+      '<br>🏆 ' + tg.trophy + ' · Army ' + (tg.armyPower||0) + ' · Hero Lv' + (tg.heroLevel||1) +
+      '<br>🧱 Wall ' + (fort.wall||0) + ' · 💥 Tower ' + (fort.tower||0) + ' · 🗼 Watch ' + (fort.watch||0) +
+      '<br>💰 ' + (tg.gold||0) + 'G · 🧪 ' + (tg.elixir||0) + 'E' +
+      '</div>' +
+      '<div style="margin-top:8px;height:8px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden">' +
+      '<div style="height:100%;width:' + pct + '%;background:' + (pct>60?"#22c55e":pct>30?"#eab308":"#ef4444") + '"></div></div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">HP ' + tg.hp + '/' + tg.maxHp + '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">' +
+      '<button type="button" class="secondary" onclick="warSearch()">🔄 NEXT</button>' +
+      '<button type="button" class="primary" onclick="warRaid(' + tg.memberId + ')">⚔️ ATTACK</button>' +
+      '</div>';
+  }catch(e){
+    _warSearchTargetId = null;
+    box.style.display = "block";
+    box.innerHTML = '<div class="empty">' + esc(e.message||"Search failed") + '</div>';
+  }
+}
+async function warRaid(targetId){
+  try{
+    showToast("⚔️ Deploying raid...");
+    const skill = (window._warHeroSkill || "snipe");
+    const d = await api("/api/war/raid",{method:"POST",body:JSON.stringify({targetId:targetId,skill:skill})});
+    showWarRaidResult(d);
+    showToast(d.message||d.result||"Raid done");
+    try{ await refreshWallet(); }catch(e){}
+    await loadWarStatus();
+    await loadWarTargets();
+    try{ await loadWarRevenge(); }catch(_){}
+  }catch(e){ showToast(e.message||"Raid failed", true); await loadWarStatus(); }
+}
+
+
+async function loadChestStatus(){
+  const title = document.getElementById("chestTitle");
+  const sub = document.getElementById("chestSub");
+  const body = document.getElementById("chestStatusText");
+  const emoji = document.getElementById("chestEmoji");
+  const btn = document.getElementById("chestOpenBtn");
+  const badge = document.getElementById("chestSecretBadge");
+  if(!body || !accessToken) return;
+  try{
+    const d = await api("/api/chest/status");
+    if(title) title.textContent = d.secretDay ? "✨ SECRET REWARD DAY" : "📦 MYSTERY CHEST";
+    if(sub) sub.textContent = d.subtitle || "";
+    if(badge) badge.style.display = d.secretDay ? "block" : "none";
+    if(d.opened && d.reward){
+      if(emoji) emoji.textContent = d.secretDay ? "🌟" : "✅";
+      body.textContent = "Today: " + (d.reward.label || "Opened");
+      if(btn){ btn.disabled = true; btn.textContent = "✓ OPENED TODAY"; }
+    } else {
+      if(emoji) emoji.textContent = d.secretDay ? "🎁" : "📦";
+      body.textContent = d.secretDay ? "Secret Day — higher rewards!" : "Tap to open today's surprise";
+      if(btn){ btn.disabled = false; btn.textContent = "✨ OPEN CHEST"; }
+    }
+  }catch(e){
+    body.textContent = e.message || "Chest unavailable";
+  }
+}
+async function openMysteryChest(){
+  const btn = document.getElementById("chestOpenBtn");
+  try{
+    if(btn) btn.disabled = true;
+    showToast("Opening chest...");
+    const d = await api("/api/chest/open", { method:"POST", body:"{}" });
+    showToast(d.message || ("You got: " + ((d.reward && d.reward.label) || "reward")));
+    if(typeof refreshWallet === "function") try{ await refreshWallet(); }catch(e){}
+    try{ loadTxHistory(); }catch(e){}
+    await loadChestStatus();
+  }catch(e){
+    showToast(e.message || "Open failed", true);
+    if(btn) btn.disabled = false;
+    await loadChestStatus();
+  }
+}
+
+async function loadMapOutposts(){
+  const box = $("mapOutpostsList");
+  if(!box) return;
+  try{
+    box.innerHTML = '<div class="muted">Scanning map...</div>';
+    const d = await api("/api/war/targets");
+    const list = d.targets || [];
+    if(!list.length){
+      box.innerHTML = '<div class="empty">No bases in your bracket right now. Try War HQ or come back later.</div>';
+      return;
+    }
+    box.innerHTML = list.map(function(tg){
+      const uname = (tg.username && String(tg.username).trim()) ? String(tg.username).trim() : ("miner#" + tg.memberId);
+      const shielded = tg.shieldSeconds > 0;
+      const hp = Number(tg.hp)||0;
+      const maxHp = Math.max(1, Number(tg.maxHp)||1);
+      const pct = Math.round(hp/maxHp*100);
+      return '<div style="display:block;padding:12px;margin:0 0 10px 0;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(251,191,36,.2);overflow:hidden">' +
+        '<div style="font-weight:900;font-size:14px;margin-bottom:4px">🏕️ @' + esc(uname) + '</div>' +
+        '<div class="muted" style="font-size:11px;line-height:1.45">Lv ' + tg.level + ' · Def ' + tg.defense + ' · 🏆 ' + tg.trophy +
+        (shielded ? ' · 🛡️ Shield' : '') + '</div>' +
+        '<div style="margin-top:6px;height:5px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden">' +
+        '<div style="height:100%;width:' + pct + '%;background:' + (pct>60?'#22c55e':pct>30?'#eab308':'#ef4444') + '"></div></div>' +
+        '<div class="muted" style="font-size:10px;margin:4px 0 8px">HP ' + hp + '/' + maxHp + '</div>' +
+        '<button type="button" ' + (shielded?'disabled ':'') + 'style="display:block;width:100%;border:0;padding:10px;border-radius:12px;font-weight:900;color:' + (shielded?'#aaa':'#111') + ';background:' + (shielded?'rgba(100,100,120,.4)':'linear-gradient(135deg,#b45309,#f59e0b)') + '" onclick="warRaid(' + tg.memberId + ')">' +
+        (shielded?'🛡️ SHIELDED':'⚔️ RAID BASE') + '</button></div>';
+    }).join("");
+  }catch(e){
+    box.innerHTML = '<div class="empty">' + esc(e.message||"Map failed") + '</div>';
+  }
+}
+async function loadMissions(){
+  /* Daily Goals / Missions UI retired — no-op (keeps callers safe) */
+  return;
+}
+async function claimMission(id){
+  try{
+    const d = await api("/api/missions/claim",{method:"POST",body:JSON.stringify({missionId:id})});
+    showToast(d.message||("+"+(d.amount||0)+" AMT"));
+    loadMissions();
+    if(typeof loadWallet==="function") try{loadWallet()}catch(e){}
+  }catch(e){ showToast(e.message||"Claim failed",true); }
+}
+async function claimMissionBonus(){ showToast('Daily Goals retired — use Mystery Chest & Daily Claim'); return; }
+async function claimMissionBonus_retired(){
+  try{
+    const d = await api("/api/missions/claim-bonus",{method:"POST",body:"{}"});
+    showToast(d.message||"Bonus claimed");
+    loadMissions();
+  }catch(e){ showToast(e.message||"Bonus failed",true); }
+}
+async function loadDungeon(){
+  const box = document.getElementById("dungeonRuns");
+  if(!box || !accessToken) return;
+  try{
+    const d = await api("/api/dungeon/status");
+    const runs = d.runs || [];
+    if(!runs.length){
+      box.innerHTML = '<div class="muted" style="font-size:12px">No active dungeon runs. Send a pet above.</div>';
+      return;
+    }
+    box.innerHTML = runs.map(function(r){
+      const left = r.remainingMs || 0;
+      const h = Math.floor(left/3600000), m = Math.floor((left%3600000)/60000);
+      const timer = r.ready ? "READY" : (h+"h "+m+"m left");
+      const btn = r.ready
+        ? '<button class="small-btn" style="width:auto;padding:6px 10px" onclick="claimDungeon('+r.id+')">🎁 CLAIM LOOT</button>'
+        : '<span class="muted" style="font-size:11px">'+timer+'</span>';
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)">'+
+        '<div><b>'+(r.petName||("Pet #"+r.petId))+'</b> · '+r.durationKey+
+        '<div class="muted" style="font-size:10px">'+timer+'</div></div>'+btn+'</div>';
+    }).join("");
+  }catch(e){
+    box.innerHTML = '<div class="muted">'+(e.message||"Dungeon unavailable")+'</div>';
+  }
+}
+async function startDungeon(){
+  const petId = Number(document.getElementById("dungeonPetId")&&document.getElementById("dungeonPetId").value);
+  const duration = (document.getElementById("dungeonDuration")&&document.getElementById("dungeonDuration").value)||"1h";
+  if(!petId){ showToast("Enter owned pet ID",true); return; }
+  try{
+    const d = await api("/api/dungeon/start",{method:"POST",body:JSON.stringify({petId:petId,duration:duration})});
+    showToast(d.message||"Pet sent to map");
+    loadDungeon();
+  }catch(e){ showToast(e.message||"Start failed",true); }
+}
+async function claimDungeon(runId){
+  try{
+    const d = await api("/api/dungeon/claim",{method:"POST",body:JSON.stringify({runId:runId})});
+    const loot = (d.loot||[]).map(function(x){return (x.qty||1)+" "+(x.item||"item");}).join(", ");
+    const msg = (d && d.message) ? d.message : (loot ? ("Loot: " + loot) : "Dungeon claimed");
+    showToast(msg);
+    try{ await refreshWallet(); }catch(e){}
+    try{ loadTxHistory(); }catch(e){}
+    loadDungeon();
+  }catch(e){ showToast(e.message||"Claim failed",true); }
+}
+
+async function claimDailyReward(){
+  const btn=$("dailyClaimBtn");
+  try{
+    if(btn){btn.disabled=true;btn.textContent="CLAIMING…";}
+    const data=await api("/api/daily/claim",{method:"POST",body:JSON.stringify({})});
+    showToast(data.message||("Daily +"+fmt(data.amount||0)+" AMT"));
+    await loadDailyStatus();
+    await refreshWallet();
+  }catch(e){
+    showToast(e.message||"Daily claim failed",true);
+    await loadDailyStatus();
+  }
+}
+
+async function loadMiningStatus(){
+
+try{
+
+const data=
+await api("/api/mining/status");
+
+const active=Boolean(
+data.active??
+data.isMining??
+data.session
+);
+
+const completed=Boolean(
+data.completed??
+data.claimable??
+data.rewardReady
+);
+
+const earned=num(
+data.earned??
+data.currentEarned??
+0
+);
+
+$("currentEarned").textContent=
+fmt(earned)+" AMT";
+
+if(active&&completed){
+
+$("miningStatus").textContent=
+"REWARD READY";
+
+$("miniMiningStatus").textContent=
+"Reward Ready";
+
+$("startMiningBtn").disabled=true;
+
+$("claimMiningBtn")
+.classList.remove("hidden");
+
+$("miningTimer").textContent=
+"00:00:00";
+
+$("miningProgress").style.width=
+"100%";
+
+
+if(miningInterval){
+
+clearInterval(miningInterval);
+miningInterval=null;
+
+}
+
+return;
+}
+
+if(active){
+
+$("miningStatus").textContent=
+"⛏️ MINING ACTIVE";
+
+$("miniMiningStatus").textContent=
+"Active";
+
+$("startMiningBtn").disabled=true;
+
+$("claimMiningBtn")
+.classList.add("hidden");
+
+
+startMiningClock(data);
+
+return;
+}
+
+$("miningStatus").textContent=
+"MINING READY";
+
+$("miniMiningStatus").textContent=
+"Ready";
+
+$("startMiningBtn").disabled=false;
+
+$("claimMiningBtn")
+.classList.add("hidden");
+
+$("miningTimer").textContent=
+"24:00:00";
+
+$("miningProgress").style.width=
+"0%";
+
+
+if(miningInterval){
+
+clearInterval(miningInterval);
+miningInterval=null;
+
+}
+
+}catch(error){
+
+console.log(
+"Mining status:",
+error
+);
+
+}
+}
+
 </script>
 </body>
+
+<section id="warSection" class="section">
+  <div class="hero">
+    <h1>WAR <span>OUTPOST</span></h1>
+    <p>Simple PvP base · Raid · Alliance</p>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(167,139,250,.3)">
+    <div class="card-title" style="margin:0">HOW WAR WORKS</div>
+    <div class="muted" style="font-size:12px;line-height:1.55;margin-top:8px">
+      <b style="color:#f5d76e">1. BUILD</b> — Wall · Tower · Watch · troops · hero<br>
+      <b style="color:#f5d76e">2. SEARCH</b> — find ka-bracket base · preview · attack<br>
+      <b style="color:#f5d76e">3. REVENGE</b> — see who hit you · hit back<br>
+      <b style="color:#f5d76e">4. ALLIANCE</b> — create / join team · donate
+    </div>
+    <div class="muted" style="font-size:11px;margin-top:8px">No Map / Daily Missions here — War tab only.</div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(251,191,36,.35);background:linear-gradient(165deg,rgba(40,22,8,.95),rgba(18,12,28,.98))">
+    <div style="display:flex;gap:14px;align-items:center">
+      <div id="warFortEmoji" style="width:72px;height:72px;border-radius:18px;background:linear-gradient(145deg,rgba(251,191,36,.2),rgba(124,58,237,.15));border:1px solid rgba(251,191,36,.35);display:flex;align-items:center;justify-content:center;font-size:40px;flex-shrink:0">🏕️</div>
+      <div style="flex:1;min-width:0">
+        <div class="muted" style="font-size:10px;letter-spacing:1.2px;font-weight:800">YOUR OUTPOST</div>
+        <div style="font-size:18px;font-weight:900;color:#f5d76e;margin-top:2px" id="warRankTitle">Recruit</div>
+        <div class="muted" style="font-size:12px;margin-top:2px">Lv <b id="warLevel" style="color:#fff">1</b> · Rank #<b id="warMyRank" style="color:#fff">—</b></div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:22px;font-weight:900;color:#ffd64e" id="warTrophy">0</div>
+        <div class="muted" style="font-size:10px">🏆 TROPHY</div>
+      </div>
+    </div>
+
+    <div style="margin-top:14px">
+      <div class="row" style="margin-bottom:4px">
+        <span class="muted" style="font-size:11px;font-weight:700">HP</span>
+        <span style="font-size:12px;font-weight:800" id="warHp">—</span>
+      </div>
+      <div style="height:10px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden">
+        <div id="warHpBar" style="height:100%;width:100%;border-radius:999px;background:linear-gradient(90deg,#22c55e,#84cc16);transition:width .35s ease"></div>
+      </div>
+    </div>
+
+    <div class="grid3" style="margin-top:12px">
+      <div class="stat"><div class="stat-label">DEFENSE</div><div class="stat-value" id="warDef">—</div></div>
+      <div class="stat"><div class="stat-label">LEVEL</div><div class="stat-value" id="warLevel2">—</div></div>
+      <div class="stat"><div class="stat-label">UPGRADE</div><div class="stat-value" style="font-size:14px"><span id="warUpCost">2</span> AMT</div></div>
+    </div>
+
+    <div class="grid" style="margin-top:12px;gap:8px">
+      <button type="button" class="primary" onclick="warUpgrade()">⬆️ UPGRADE (+5 Def · +20 HP)</button>
+      <button type="button" class="secondary" onclick="warRepair()">🔧 REPAIR (+30 HP · 0.2 AMT)</button>
+    </div>
+    <div class="muted" style="margin-top:10px;font-size:11px;text-align:center" id="warRaidCd">Raid ready</div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
+      <button type="button" class="secondary" id="warShieldOnBtn" onclick="warShield('on')">🛡️ SHIELD ON (12h)</button>
+      <button type="button" class="secondary" id="warShieldOffBtn" onclick="warShield('off')">Shield OFF</button>
+    </div>
+    <div class="muted" style="font-size:10px;margin-top:6px;text-align:center">Optional · 1x per day · for work/sleep · cannot raid while ON</div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(52,211,153,.3)">
+    <div class="card-title">💰 RESOURCES</div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+      <div class="stat"><div class="stat-label">GOLD</div><div class="stat-value" id="warGold" style="color:#fbbf24">0</div></div>
+      <div class="stat"><div class="stat-label">ELIXIR</div><div class="stat-value" id="warElixir" style="color:#c084fc">0</div></div>
+    </div>
+    <button type="button" class="primary" style="margin-top:12px" onclick="warCollect()">⛏️ COLLECT RESOURCES</button>
+    <div class="muted" style="font-size:10px;margin-top:6px;text-align:center">Passive stockpile · collect anytime</div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(52,211,153,.45);background:linear-gradient(165deg,rgba(6,40,30,.95),rgba(12,10,24,.98))">
+    <div class="row">
+      <div class="card-title" style="margin:0;color:#6ee7b7">🏹 ARCHER HERO</div>
+      <div class="muted" style="font-size:11px">Lv <b id="warHeroLv" style="color:#fff">1</b></div>
+    </div>
+    <div style="display:flex;gap:12px;align-items:center;margin-top:10px">
+      <div style="width:64px;height:64px;border-radius:16px;background:radial-gradient(circle at 40% 30%,rgba(110,231,183,.35),rgba(0,0,0,.4));border:1px solid rgba(110,231,183,.4);display:grid;place-items:center;font-size:34px">🧝‍♀️</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:900;font-size:15px;color:#a7f3d0">Your Archer Hero</div>
+        <div class="muted" style="font-size:11px;margin-top:2px">XP <span id="warHeroXp">0</span> / <span id="warHeroXpNext">65</span></div>
+        <div style="margin-top:6px;height:6px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden">
+          <div id="warHeroXpBar" style="height:100%;width:0%;background:linear-gradient(90deg,#34d399,#6ee7b7)"></div>
+        </div>
+        <div class="muted" style="font-size:10px;margin-top:6px">Active: <b id="warHeroSkillLabel" style="color:#6ee7b7">🎯 Snipe</b></div>
+      </div>
+    </div>
+    <div class="muted" style="font-size:10px;margin:10px 0 6px">Choose skill before raids:</div>
+    <div class="grid3" style="gap:6px">
+      <button type="button" class="small-btn" id="skillBtnSnipe" onclick="warSetSkill('snipe')">🎯 Snipe<br><span style="font-size:9px;opacity:.85">+Dmg</span></button>
+      <button type="button" class="small-btn" id="skillBtnVolley" onclick="warSetSkill('volley')">🏹 Volley<br><span style="font-size:9px;opacity:.85">+Loot</span></button>
+      <button type="button" class="small-btn" id="skillBtnMark" onclick="warSetSkill('mark')">💥 Mark<br><span style="font-size:9px;opacity:.85">Pierce Def</span></button>
+    </div>
+    <button type="button" class="primary" style="margin-top:12px" onclick="warHeroUpgrade()">⬆️ UPGRADE HERO (Gold + Elixir)</button>
+    <div class="muted" style="font-size:10px;margin-top:6px;text-align:center" id="warHeroUpCost">Raid also grants Hero XP</div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(34,211,238,.28)">
+    <div class="row">
+      <div class="card-title" style="margin:0">⚔️ TROOPS</div>
+      <div class="muted" style="font-size:11px">Power <b id="warArmyPower" style="color:#67e8f9">0</b></div>
+    </div>
+    <div class="grid3" style="margin-top:10px">
+      <div class="stat" style="text-align:center">
+        <div style="font-size:28px">⚔️</div>
+        <div class="stat-label">WARRIOR</div>
+        <div class="stat-value" id="warWarriors">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warTrain('warrior')">+1 · 40G 20E</button>
+      </div>
+      <div class="stat" style="text-align:center;border:1px solid rgba(52,211,153,.4);border-radius:12px;padding:8px">
+        <div style="font-size:28px">🏹</div>
+        <div class="stat-label" style="color:#6ee7b7">ARCHER HERO</div>
+        <div class="stat-value" id="warArchers" style="color:#6ee7b7">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px;background:linear-gradient(135deg,#047857,#34d399);color:#052e1a;font-weight:900" onclick="warTrain('archer')">+1 · 55G 35E</button>
+      </div>
+      <div class="stat" style="text-align:center">
+        <div style="font-size:28px">🛡️</div>
+        <div class="stat-label">TANK</div>
+        <div class="stat-value" id="warTanks">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warTrain('tank')">+1 · 80G 50E</button>
+      </div>
+    </div>
+    <div class="muted" style="font-size:10px;margin-top:10px;text-align:center">Archer Hero = highest DPS · Army cap rises with outpost level</div>
+  </div>
+
+  <div id="warRaidResult" class="card" style="display:none;border:1px solid rgba(255,214,78,.4)"></div>
+
+  <div class="card" style="border:1px solid rgba(251,191,36,.3)">
+    <div class="row">
+      <div class="card-title" style="margin:0">🏰 BUILD · DEFENSES</div>
+      <div class="muted" style="font-size:11px">🔥 Streak <b id="warStreak">0</b></div>
+    </div>
+    <div class="grid3" style="margin-top:10px;gap:8px">
+      <div class="stat" style="text-align:center">
+        <div style="font-size:22px">🧱</div>
+        <div class="stat-label">WALL</div>
+        <div class="stat-value" id="fortWall">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warFort('wall')">Upgrade</button>
+      </div>
+      <div class="stat" style="text-align:center">
+        <div style="font-size:22px">💥</div>
+        <div class="stat-label">TOWER</div>
+        <div class="stat-value" id="fortTower">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warFort('tower')">Upgrade</button>
+      </div>
+      <div class="stat" style="text-align:center">
+        <div style="font-size:22px">🗼</div>
+        <div class="stat-label">WATCH</div>
+        <div class="stat-value" id="fortWatch">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warFort('watch')">Upgrade</button>
+      </div>
+      <div class="stat" style="text-align:center">
+        <div style="font-size:22px">🏛️</div>
+        <div class="stat-label">BARRACKS</div>
+        <div class="stat-value" id="fortBarracks">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warFort('barracks')">Upgrade</button>
+      </div>
+      <div class="stat" style="text-align:center">
+        <div style="font-size:22px">🏦</div>
+        <div class="stat-label">VAULT</div>
+        <div class="stat-value" id="fortVault">0</div>
+        <button type="button" class="small-btn" style="margin-top:6px" onclick="warFort('vault')">Upgrade</button>
+      </div>
+    </div>
+    <div class="muted" style="font-size:10px;margin-top:8px;text-align:center">🧱 Wall + 💥 Tower + Watch = stronger DEF · Barracks army · Vault loot · Gold/Elixir</div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(167,139,250,.4)">
+    <div class="row">
+      <div class="card-title" style="margin:0">🤝 ALLIANCE (TEAM)</div>
+      <button type="button" class="small-btn" onclick="loadAlliance()">Refresh</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin:6px 0 10px">Build your alliance first — then others can join. Alliance War later.</div>
+
+    <div id="allianceMineBox">
+      <div class="empty">Loading alliance...</div>
+    </div>
+
+    <div id="allianceCreateBox" style="margin-top:12px;display:none">
+      <div class="muted" style="font-size:11px;margin-bottom:8px;font-weight:800">CREATE ALLIANCE</div>
+      <input id="allyName" class="input" placeholder="Alliance name (min 3)" maxlength="24" style="margin-bottom:8px">
+      <input id="allyTag" class="input" placeholder="TAG (2–5 letters)" maxlength="5" style="margin-bottom:8px;text-transform:uppercase">
+      <input id="allyDesc" class="input" placeholder="Short description (optional)" maxlength="120" style="margin-bottom:8px">
+      <button type="button" class="primary" onclick="allianceCreate()">🏰 CREATE ALLIANCE</button>
+    </div>
+
+    <div id="allianceBrowseBox" style="margin-top:14px">
+      <div class="row" style="margin-bottom:8px">
+        <div class="muted" style="font-size:11px;font-weight:800">OPEN ALLIANCES</div>
+        <button type="button" class="small-btn" onclick="allianceList()">Browse</button>
+      </div>
+      <div id="allianceListBox"><div class="empty">Tap Browse to see open alliances</div></div>
+    </div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(248,113,113,.35)">
+    <div class="row">
+      <div class="card-title" style="margin:0">💀 REVENGE</div>
+      <button type="button" class="small-btn" onclick="loadWarRevenge()">Refresh</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin:6px 0 8px">Who hit your base — see attacker · REVENGE (same bracket)</div>
+    <div id="warRevengeList"><div class="empty">No revenge targets</div></div>
+  </div>
+
+  <div class="card" style="border:1px solid rgba(251,191,36,.4)">
+    <div class="card-title" style="margin:0">🔍 SEARCH OPPONENT</div>
+    <div class="muted" style="font-size:11px;margin:6px 0 10px">CoC-style · random ka-bracket base · preview then attack</div>
+    <button type="button" class="primary" style="width:100%" onclick="warSearch()">🔍 SEARCH FOR BASE</button>
+    <div id="warSearchPreview" style="display:none;margin-top:12px;padding:14px;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(251,191,36,.35)"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="card-title" style="margin:0">📋 SCOUT LIST</div>
+      <button type="button" class="small-btn" onclick="loadWarTargets()">Refresh</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin:6px 0 10px">Optional list · same bracket</div>
+    <div id="warTargetsList"><div class="muted">Loading...</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">🏆 TROPHY BOARD</div>
+    <div id="warBoardList"><div class="muted">Loading...</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📜 BATTLE LOG</div>
+    <div id="warLogList"><div class="muted">No battles yet.</div></div>
+  </div>
+</section>
+
 </html>
