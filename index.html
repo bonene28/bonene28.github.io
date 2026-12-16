@@ -61,6 +61,19 @@ label{display:block;margin:0 0 7px;font-size:11px;color:#aaa1b5}.form-group{marg
 .market-art{height:130px;border-radius:14px;display:grid;place-items:center;margin-bottom:10px;font-size:48px;background:radial-gradient(circle at 50% 30%,rgba(179,80,255,.4),transparent 50%),#10091a}
 .market-name{font-weight:900;font-size:14px}.market-price{color:#ffd34f;margin:5px 0 9px;font-size:13px}.small-btn{border:1px solid rgba(170,80,255,.3);border-radius:10px;padding:10px;width:100%;color:#fff;background:rgba(170,80,255,.1);font-size:12px;font-weight:800}
 .empty{padding:25px 12px;text-align:center;color:#807688;font-size:12px}hr{border:0;border-top:1px solid rgba(255,255,255,.06);margin:15px 0}
+/* AMT Official Staff */
+.amt-staff-card{border:1px solid rgba(255,212,82,.28);background:linear-gradient(165deg,rgba(48,28,12,.45),rgba(14,8,22,.98));padding:14px}
+.amt-staff-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.amt-staff-title .card-title{margin:0}
+.amt-staff-badge{font-size:10px;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(255,212,82,.12);border:1px solid rgba(255,212,82,.35);color:#ffd452}
+.amt-staff-grid{display:grid;gap:8px}
+.amt-staff-row{display:grid;grid-template-columns:110px 1fr;gap:8px;align-items:start;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
+.amt-staff-role{font-size:10px;font-weight:800;letter-spacing:.6px;color:#ffd452;text-transform:uppercase}
+.amt-staff-name{font-size:13px;font-weight:800;color:#f5f0ff;line-height:1.25}
+.amt-staff-admin{margin-top:4px}
+.amt-staff-admin-list{margin:6px 0 0;padding-left:18px;color:#d8d0e8;font-size:12px;font-weight:700;line-height:1.55}
+.amt-staff-note{margin-top:10px;font-size:11px;color:#9a90a8;text-align:center}
+
 /* Daily Spin Wheel + pro wallet */
 .daily-card{border:1px solid rgba(255,212,82,.22);background:linear-gradient(165deg,rgba(40,28,12,.55),rgba(12,8,20,.95))}
 .spin-badge{background:rgba(255,140,40,.18);border:1px solid rgba(255,180,60,.35);color:#ffd452;font-weight:900;font-size:13px;padding:8px 12px;border-radius:999px;white-space:nowrap}
@@ -1310,6 +1323,37 @@ KYC may be required for applicable Mainnet functions.
 </div>
 </div>
 
+
+<!-- AMT OFFICIAL STAFF -->
+<div class="card amt-staff-card" id="amtStaffCard">
+  <div class="amt-staff-title">
+    <div class="card-title">💝 AMT OFFICIAL STAFF</div>
+    <div class="amt-staff-badge">OFFICIAL</div>
+  </div>
+  <div class="amt-staff-grid">
+    <div class="amt-staff-row"><div class="amt-staff-role">CEO</div><div class="amt-staff-name">Alberto R. Lagonoy Jr.</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">President</div><div class="amt-staff-name">Emalyn D. Agcaoili</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Vice Pres.</div><div class="amt-staff-name">Dante N. Santillan Jr.</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Accountant</div><div class="amt-staff-name">Laarni T. Lopez</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Secretary</div><div class="amt-staff-name">Veronica M. Echegoyen</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Assist. Sec.</div><div class="amt-staff-name">Lyn Crisostomo</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Auditor</div><div class="amt-staff-name">Mernalyn Arayso</div></div>
+    <div class="amt-staff-row amt-staff-admin">
+      <div class="amt-staff-role">Admin</div>
+      <div>
+        <ol class="amt-staff-admin-list">
+          <li>Grace P. Lorenzo</li>
+          <li>Jonjon Toralba</li>
+          <li>Loralyn C. Mascariñas</li>
+          <li>Josephine Gudes</li>
+          <li>Rowena S. Munda</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+  <div class="amt-staff-note">Alberto Marketplace Token · Official leadership roster</div>
+</div>
+
 <!-- DAILY SPIN (3 spins / day · 1000 jackpot) -->
 <div class="card daily-card">
 <div class="row" style="align-items:flex-start">
@@ -1727,6 +1771,37 @@ This app does not invent Pi members.
 <div class="hero">
 <h1>MY <span>PROFILE</span></h1>
 <p>Manage your AMT account</p>
+</div>
+
+
+<!-- AMT OFFICIAL STAFF -->
+<div class="card amt-staff-card" id="amtStaffCardProfile">
+  <div class="amt-staff-title">
+    <div class="card-title">💝 AMT OFFICIAL STAFF</div>
+    <div class="amt-staff-badge">OFFICIAL</div>
+  </div>
+  <div class="amt-staff-grid">
+    <div class="amt-staff-row"><div class="amt-staff-role">CEO</div><div class="amt-staff-name">Alberto R. Lagonoy Jr.</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">President</div><div class="amt-staff-name">Emalyn D. Agcaoili</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Vice Pres.</div><div class="amt-staff-name">Dante N. Santillan Jr.</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Accountant</div><div class="amt-staff-name">Laarni T. Lopez</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Secretary</div><div class="amt-staff-name">Veronica M. Echegoyen</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Assist. Sec.</div><div class="amt-staff-name">Lyn Crisostomo</div></div>
+    <div class="amt-staff-row"><div class="amt-staff-role">Auditor</div><div class="amt-staff-name">Mernalyn Arayso</div></div>
+    <div class="amt-staff-row amt-staff-admin">
+      <div class="amt-staff-role">Admin</div>
+      <div>
+        <ol class="amt-staff-admin-list">
+          <li>Grace P. Lorenzo</li>
+          <li>Jonjon Toralba</li>
+          <li>Loralyn C. Mascariñas</li>
+          <li>Josephine Gudes</li>
+          <li>Rowena S. Munda</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+  <div class="amt-staff-note">Alberto Marketplace Token · Official leadership roster</div>
 </div>
 
 <div class="card">
