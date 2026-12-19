@@ -1931,7 +1931,7 @@ Pi UID: —
 </div>
 <label>Your Pi Testnet wallet address (G…)</label>
 <input id="premiumWalletInput" class="input" type="text" placeholder="GXXXXXXXX…" autocomplete="off" style="margin-bottom:8px">
-<p class="muted" style="font-size:11px;margin-bottom:10px">Copy from Pi Wallet → Testnet. Needed so the subscription contract knows who is paying.</p>
+<p class="muted" style="font-size:11px;margin-bottom:10px">Paste full Pi Testnet address (starts with G, 56 characters). Truncated address = wrong status.</p>
 <button class="primary" id="premiumSubscribeBtn" onclick="subscribeAmtPremium()">⭐ SUBSCRIBE · 3 Test-π / mo</button>
 <button class="secondary" style="margin-top:8px" onclick="checkAmtPremiumStatus()">🔄 CHECK STATUS</button>
 </div>
@@ -6549,41 +6549,93 @@ async function ensurePiSdkReady() {
 }
 window.ensurePiSdkReady = ensurePiSdkReady;
 
-async function checkAmtPremiumStatus() {
+function setPremiumUiState(state, detail) {
+  // state: active | pending | none | error | need_wallet | need_pi
   const statusEl = $("premiumStatus");
+  const btn = $("premiumSubscribeBtn");
+  const map = {
+    active: { text: "✅ ACTIVE", color: "#5dff9a", btn: "✅ PREMIUM ACTIVE", disabled: true },
+    pending: { text: "⏳ PENDING / ON-CHAIN", color: "#ffd452", btn: "⏳ ALREADY ON-CHAIN", disabled: true },
+    none: { text: "Not subscribed", color: "", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: false },
+    error: { text: detail || "Check failed", color: "#ff8b8b", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: false },
+    need_wallet: { text: "Enter full wallet (G… 56 chars)", color: "#ffd452", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: true },
+    need_pi: { text: "Open in Pi Browser", color: "#ffd452", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: true }
+  };
+  const m = map[state] || map.error;
+  if (statusEl) {
+    statusEl.textContent = m.text + (detail && state === "error" ? "" : (detail && state === "pending" ? (" · " + detail) : ""));
+    statusEl.style.color = m.color;
+  }
+  if (btn) {
+    btn.disabled = !!m.disabled;
+    btn.textContent = m.btn;
+  }
+}
+
+async function checkAmtPremiumStatus() {
   const addr = getPremiumWalletAddress();
-  if (!addr || addr.length < 10 || addr[0] !== "G") {
-    if (statusEl) statusEl.textContent = "Enter wallet (G…)";
+  // Stellar/Pi G-addresses are 56 chars — truncated paste causes false "Not subscribed"
+  if (!addr || addr[0] !== "G" || addr.length < 56) {
+    setPremiumUiState("need_wallet");
     return false;
   }
   savePremiumWalletAddress(addr);
   if (typeof Pi === "undefined") {
-    if (statusEl) statusEl.textContent = "Open in Pi Browser";
+    setPremiumUiState("need_pi");
     return false;
   }
   const sdk = await ensurePiSdkReady();
   if (!sdk.ok) {
-    if (statusEl) statusEl.textContent = "SDK warming up… retry";
+    setPremiumUiState("error", "SDK warming up… retry");
     return false;
   }
+
+  let onChainActive = false;
+  let alreadySubscribedFlag = false;
   try {
-    if (statusEl) statusEl.textContent = "Checking…";
-    const active = await Pi.SmartContract.Subscription.isSubscriptionActive(addr, AMT_PREMIUM_SERVICE_ID);
-    if (statusEl) {
-      statusEl.textContent = active ? "✅ ACTIVE" : "Not subscribed";
-      statusEl.style.color = active ? "#5dff9a" : "";
-    }
-    const btn = $("premiumSubscribeBtn");
-    if (btn) {
-      btn.disabled = !!active;
-      btn.textContent = active ? "✅ PREMIUM ACTIVE" : "⭐ SUBSCRIBE · 3 Test-π / mo";
-    }
-    return !!active;
+    if ($("premiumStatus")) $("premiumStatus").textContent = "Checking…";
+    onChainActive = !!(await Pi.SmartContract.Subscription.isSubscriptionActive(addr, AMT_PREMIUM_SERVICE_ID));
   } catch (e) {
-    if (statusEl) statusEl.textContent = "Check failed";
-    console.error("premium status", e);
-    return false;
+    console.warn("isSubscriptionActive:", e);
   }
+
+  // Pi quirk: isSubscriptionActive can be false while subscribe() returns AlreadySubscribed
+  if (!onChainActive) {
+    try {
+      await Pi.SmartContract.Subscription.subscribe(
+        addr,
+        AMT_PREMIUM_SERVICE_ID,
+        true,
+        AMT_PREMIUM_PERIODS,
+        { mode: "simulate" }
+      );
+    } catch (simErr) {
+      const msg = (simErr && simErr.message) || String(simErr);
+      if (/AlreadySubscribed/i.test(msg)) {
+        alreadySubscribedFlag = true;
+      }
+    }
+  }
+
+  // App DB record (optional second signal)
+  let dbStatus = null;
+  try {
+    if (accessToken) {
+      const d = await api("/api/premium/status");
+      if (d && d.latest) dbStatus = String(d.latest.status || "").toLowerCase();
+    }
+  } catch (_) {}
+
+  if (onChainActive || alreadySubscribedFlag || dbStatus === "active") {
+    setPremiumUiState("active");
+    return true;
+  }
+  if (dbStatus === "submitted") {
+    setPremiumUiState("pending", "submitted in app");
+    return true;
+  }
+  setPremiumUiState("none");
+  return false;
 }
 
 async function subscribeAmtPremium() {
@@ -6628,8 +6680,9 @@ async function subscribeAmtPremium() {
     } catch (simErr) {
       const msg = (simErr && simErr.message) || String(simErr);
       if (/AlreadySubscribed/i.test(msg)) {
-        showToast("Already subscribed to AMT Premium.");
-        await checkAmtPremiumStatus();
+        showToast("Already subscribed on-chain. Status updated.");
+        setPremiumUiState("active");
+        try { await checkAmtPremiumStatus(); } catch (_) {}
         return;
       }
       // Continue to submit — some environments skip simulate
