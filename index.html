@@ -1922,8 +1922,8 @@ Pi UID: —
 <div class="card" id="premiumCard" style="border:1px solid rgba(255,212,82,.35)">
 <div class="card-title">⭐ AMT PREMIUM</div>
 <p class="muted" style="font-size:12px;margin-bottom:10px">
-3 Test-π / month · Service ID <b>348</b><br>
-+10% mining · daily premium meal · profile badge
+3 <b>Test-π</b> / month · Service ID <b>348</b> · Pi Testnet sub<br>
++10% mining · daily premium meal · profile badge · <b>not AMT token</b>
 </p>
 <div class="row" style="margin-bottom:8px">
 <span class="muted">Status</span>
@@ -1931,7 +1931,7 @@ Pi UID: —
 </div>
 <label>Your Pi Testnet wallet address (G…)</label>
 <input id="premiumWalletInput" class="input" type="text" placeholder="GXXXXXXXX…" autocomplete="off" style="margin-bottom:8px">
-<p class="muted" style="font-size:11px;margin-bottom:10px">Paste full Pi Testnet address (starts with G, 56 characters). Truncated address = wrong status.</p>
+<p class="muted" style="font-size:11px;margin-bottom:10px">Full Pi Testnet G-address (56 chars). Pay with Test-π only — not AMT token.</p>
 <button class="primary" id="premiumSubscribeBtn" onclick="subscribeAmtPremium()">⭐ SUBSCRIBE · 3 Test-π / mo</button>
 <button class="secondary" style="margin-top:8px" onclick="checkAmtPremiumStatus()">🔄 CHECK STATUS</button>
 </div>
@@ -6554,8 +6554,8 @@ function setPremiumUiState(state, detail) {
   const statusEl = $("premiumStatus");
   const btn = $("premiumSubscribeBtn");
   const map = {
-    active: { text: "✅ ACTIVE", color: "#5dff9a", btn: "✅ PREMIUM ACTIVE", disabled: true },
-    pending: { text: "⏳ PENDING / ON-CHAIN", color: "#ffd452", btn: "⏳ ALREADY ON-CHAIN", disabled: true },
+    active: { text: "✅ ACTIVE (Test-π sub)", color: "#5dff9a", btn: "✅ PREMIUM ACTIVE", disabled: true },
+    pending: { text: "⏳ PENDING (Pi Testnet)", color: "#ffd452", btn: "⏳ SUB RECORDED", disabled: true },
     none: { text: "Not subscribed", color: "", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: false },
     error: { text: detail || "Check failed", color: "#ff8b8b", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: false },
     need_wallet: { text: "Enter full wallet (G… 56 chars)", color: "#ffd452", btn: "⭐ SUBSCRIBE · 3 Test-π / mo", disabled: true },
@@ -6680,7 +6680,7 @@ async function subscribeAmtPremium() {
     } catch (simErr) {
       const msg = (simErr && simErr.message) || String(simErr);
       if (/AlreadySubscribed/i.test(msg)) {
-        showToast("Already subscribed on-chain. Status updated.");
+        showToast("Already subscribed (Test-π / Pi Testnet). Status updated.");
         setPremiumUiState("active");
         try { await checkAmtPremiumStatus(); } catch (_) {}
         return;
