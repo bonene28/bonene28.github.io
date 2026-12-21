@@ -8830,9 +8830,9 @@ app.post("/api/war/raid", requireAuth, async (req, res) => {
     const vault = Number(defO.fort_vault) || 0;
     let stealG = win ? Math.max(0, Math.floor(goldLoot * 0.35) - vault * 5) : 0;
     let stealE = win ? Math.max(0, Math.floor(elixirLoot * 0.35) - vault * 4) : 0;
-    // Dev outpost REFLEX (utoy0913): hard counter farming while BC
+    // Dev outpost REFLEX — TEMPORARILY DISABLED (fair play)
     const defUname = String(tgtMem.rows[0].username || "").trim().toLowerCase();
-    const isDevOutpost = defUname === "utoy0913";
+    const isDevOutpost = false; // was: defUname === "utoy0913"
     let reflexDmg = 0;
     let reflexNote = "";
     if (isDevOutpost) {
